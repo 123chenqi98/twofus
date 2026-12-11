@@ -37,6 +37,10 @@
         <input class="text-input" id="createA" maxlength="12" autocomplete="off" placeholder="比如 陈琦">
         <label class="field-label" for="createB">对方的名字</label>
         <input class="text-input" id="createB" maxlength="12" autocomplete="off" placeholder="比如 invvvv">
+        <label class="samples-toggle">
+          <input type="checkbox" id="withSamples">
+          先放 4 条示例待办，看看效果（可随时清空）
+        </label>
         <button class="btn btn-primary gate-btn" id="createBtn" type="button">创建我们的清单</button>
         <p class="gate-error" id="createError" hidden></p>
       </section>
@@ -98,13 +102,14 @@
         </div>
         <div class="dash-count">
           <b id="todayDone">0</b>
-          <span class="dash-total">/ <em id="todayTotal">0</em></span>
+          <span class="dash-total" id="todayTotal">件</span>
         </div>
-        <div class="progress" role="progressbar" aria-label="今日完成进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progressBar">
+        <p class="dash-meta" id="dashMeta">今日新增 0 件 · 当前待办 0 件</p>
+        <div class="progress" role="progressbar" aria-label="今日新增任务完成进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progressBar">
           <span id="progressFill"></span>
         </div>
         <div class="person-grid" id="personGrid"></div>
-        <p class="dash-note">含共同任务，共同任务计两人</p>
+        <p class="dash-note">今日完成按完成时间统计，含共同任务</p>
       </section>
 
       <section class="card add-card">
@@ -138,6 +143,8 @@
         <div class="filter-row" id="statusFilters" role="group" aria-label="按状态筛选"></div>
         <div class="filter-row" id="ownerFilters" role="group" aria-label="按归属筛选"></div>
       </section>
+
+      <section class="sample-banner" id="sampleBanner" hidden></section>
 
       <section id="listArea" aria-live="polite"></section>
 
@@ -289,7 +296,7 @@
   </div>
 
   <div class="menu" id="taskMenu" hidden></div>
-  <div class="popover" id="streakPopover" hidden>连续天数 = 每天至少完成一条（含共同任务）。当天没完成不会中断，也不会增加。</div>
+  <div class="popover" id="streakPopover" hidden>连续天数按每天至少完成一条计算（含共同任务）；今天还没完成时，从昨天往前算。</div>
   <div class="toast" id="toast" hidden></div>
 
   <script src="/app.js"></script>

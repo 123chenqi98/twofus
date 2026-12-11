@@ -144,13 +144,29 @@
     }
   }
 
-  function toast(message) {
-    els.toast.textContent = message;
-    els.toast.hidden = false;
+  function toast(message, options = {}) {
     clearTimeout(state.toastTimer);
+    els.toast.innerHTML = '';
+    const text = document.createElement('span');
+    text.textContent = message;
+    els.toast.appendChild(text);
+    if (options.actionLabel && typeof options.onAction === 'function') {
+      const actionBtn = document.createElement('button');
+      actionBtn.type = 'button';
+      actionBtn.className = 'toast-action';
+      actionBtn.textContent = options.actionLabel;
+      actionBtn.addEventListener('click', () => {
+        clearTimeout(state.toastTimer);
+        els.toast.hidden = true;
+        options.onAction();
+      });
+      els.toast.appendChild(actionBtn);
+    }
+    const duration = options.duration || (options.onAction ? 8000 : 2400);
+    els.toast.hidden = false;
     state.toastTimer = setTimeout(() => {
       els.toast.hidden = true;
-    }, 2400);
+    }, duration);
   }
 
   function lsGet(key) {
@@ -371,20 +387,34 @@
   function renderDashboard() {
     const today = todayKey();
     const tasks = state.room.tasks;
-    const todayTasks = tasks.filter((task) => dayKeyOf(task.createdAt) === today);
-    const doneCount = todayTasks.filter((task) => task.status === 'done').length;
-    const total = todayTasks.length;
+    const todayDone = tasks.filter(
+      (task) => task.status === 'done' && task.completedAt && dayKeyOf(task.completedAt) === today
+    ).length;
+    const todayCreatedList = tasks.filter((task) => dayKeyOf(task.createdAt) === today);
+    const todayCreated = todayCreatedList.length;
+    const todayCreatedDone = todayCreatedList.filter((task) => task.status === 'done').length;
+    const pendingCount = tasks.filter((task) => task.status === 'todo' || task.status === 'doing').length;
     els.todayDate.textContent = todayText();
-    els.todayDone.textContent = String(doneCount);
-    els.todayTotal.textContent = String(total);
-    const percent = total ? Math.round((doneCount / total) * 100) : 0;
+    els.todayDone.textContent = String(todayDone);
+    els.dashMeta.textContent = `今日新增 ${todayCreated} 件 · 当前待办 ${pendingCount} 件`;
+    const percent = todayCreated ? Math.round((todayCreatedDone / todayCreated) * 100) : 0;
     els.progressFill.style.width = `${percent}%`;
     els.progressBar.setAttribute('aria-valuenow', String(percent));
 
     els.personGrid.innerHTML = ['a', 'b']
       .map((key) => {
-        const mine = todayTasks.filter((task) => task.owner === key || task.owner === 'shared');
-        const mineDone = mine.filter((task) => task.status === 'done').length;
+        const personDoneToday = tasks.filter(
+          (task) =>
+            task.status === 'done' &&
+            task.completedAt &&
+            dayKeyOf(task.completedAt) === today &&
+            (task.owner === key || task.owner === 'shared')
+        ).length;
+        const personPending = tasks.filter(
+          (task) =>
+            (task.status === 'todo' || task.status === 'doing') &&
+            (task.owner === key || task.owner === 'shared')
+        ).length;
         const streak = countStreak(key);
         return `
           <div class="person-card">
@@ -393,8 +423,9 @@
               <span>${esc(personName(key))}</span>
             </div>
             <div class="person-count">
-              <b>${mineDone}</b><span>/ ${mine.length}</span><em>今日完成</em>
+              <b>${personDoneToday}</b><em>今日完成</em>
             </div>
+            <p class="person-pending">待办 ${personPending} 件</p>
             <button class="streak" type="button" data-streak="${key}" aria-label="连续天数怎么算">
               连续 ${streak} 天
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
@@ -411,12 +442,19 @@
   function countStreak(person) {
     const days = new Set();
     for (const task of state.room.tasks) {
-      if (!task.completedAt) continue;
+      if (task.status !== 'done' || !task.completedAt) continue;
       if (task.owner === person || task.owner === 'shared') {
         days.add(dayKeyOf(task.completedAt));
       }
     }
-    return days.size;
+    const cursor = new Date();
+    if (!days.has(dayKeyOf(cursor))) cursor.setDate(cursor.getDate() - 1);
+    let streak = 0;
+    while (days.has(dayKeyOf(cursor))) {
+      streak += 1;
+      cursor.setDate(cursor.getDate() - 1);
+    }
+    return streak;
   }
 
   function renderOwnerChips() {
@@ -449,7 +487,12 @@
     const today = todayKey();
     let list = state.room.tasks.slice();
     if (state.view === 'today') {
-      list = list.filter((task) => dayKeyOf(task.createdAt) === today);
+      list = list.filter(
+        (task) =>
+          dayKeyOf(task.createdAt) === today ||
+          task.status === 'todo' ||
+          task.status === 'doing'
+      );
     } else if (state.view === 'pending') {
       list = list.filter((task) => task.status === 'todo' || task.status === 'doing');
     }
@@ -466,8 +509,40 @@
     return list;
   }
 
+  function renderSampleBanner() {
+    if (!state.room) return;
+    const samples = state.room.tasks.filter((task) => task.title.startsWith('示例 · '));
+    if (!samples.length) {
+      els.sampleBanner.hidden = true;
+      els.sampleBanner.innerHTML = '';
+      return;
+    }
+    els.sampleBanner.hidden = false;
+    els.sampleBanner.innerHTML = `
+      <span>这 ${samples.length} 条是示例待办，可以一键清空</span>
+      <button class="link-btn" type="button" data-clear-samples>清空示例</button>
+    `;
+  }
+
+  async function clearSamples() {
+    if (!state.room) return;
+    const samples = state.room.tasks.filter((task) => task.title.startsWith('示例 · '));
+    if (!samples.length) return;
+    try {
+      for (const task of samples) {
+        await api(`/api/rooms/${state.code}/tasks/${task.id}`, { method: 'DELETE' });
+      }
+      toast('已清空示例待办');
+      await sync();
+    } catch (error) {
+      toast(error.message);
+      sync();
+    }
+  }
+
   function renderList() {
     if (!state.room) return;
+    renderSampleBanner();
     const all = filteredTasks();
     const hiddenCount = all.filter((task) => task.status === 'done' || task.status === 'dropped').length;
     els.hideCount.textContent = String(hiddenCount);
@@ -521,7 +596,7 @@
       return '<div class="empty"><b>没有符合条件的待办</b>换个关键词或筛选试试。</div>';
     }
     if (state.view === 'today') {
-      return '<div class="empty"><b>今天还没有待办</b>在上面记一件小事，今天就开始。</div>';
+      return '<div class="empty"><b>今天还没有要做的</b>在上面记一件小事，或者去「全部」看看。</div>';
     }
     if (state.view === 'pending') {
       return '<div class="empty"><b>没有待办的清单</b>都完成了，或者去「全部」看看。</div>';
@@ -542,8 +617,8 @@
     if (task.status === 'dropped' && task.droppedAt) {
       meta.push(`<span class="meta-time">放弃 ${clockOf(task.droppedAt)}</span>`);
     }
-    const toggleLabel = task.status === 'done'
-      ? `「${task.title}」已完成，打开操作菜单`
+    const toggleLabel = task.status === 'done' || task.status === 'dropped'
+      ? `恢复「${task.title}」为待办`
       : `完成「${task.title}」`;
 
     return `
@@ -655,7 +730,7 @@
     try {
       const data = await api('/api/rooms', {
         method: 'POST',
-        body: JSON.stringify({ nameA, nameB })
+        body: JSON.stringify({ nameA, nameB, withSamples: els.withSamples.checked })
       });
       if (data.ownerToken) lsSet(ownerKey(data.room.code), data.ownerToken);
       state.syncAt = new Date();
@@ -682,8 +757,10 @@
     els.joinBtn.textContent = '查找中…';
     try {
       const data = await api(`/api/rooms/${code}`);
+      const stored = lsGet(meKey(code));
+      const me = stored === 'a' || stored === 'b' ? stored : null;
       state.syncAt = new Date();
-      applyRoom(data.room, null);
+      applyRoom(data.room, me);
     } catch (error) {
       els.joinError.textContent = error.message;
       els.joinError.hidden = false;
@@ -787,17 +864,46 @@
   }
 
   async function removeTask(id) {
+    const index = state.room.tasks.findIndex((task) => task.id === id);
+    const task = index >= 0 ? state.room.tasks[index] : null;
+    if (!task) return;
+    state.room.tasks.splice(index, 1);
+    renderDashboard();
+    renderList();
     try {
       const data = await api(`/api/rooms/${state.code}/tasks/${id}`, { method: 'DELETE' });
-      state.room.tasks = state.room.tasks.filter((task) => task.id !== id);
       state.room.version = data.version;
       state.room.updatedAt = data.updatedAt;
       state.syncAt = new Date();
+      updateSyncUI();
+      const undo = async () => {
+        try {
+          const restored = await api(`/api/rooms/${state.code}/tasks/${id}/restore`, { method: 'POST' });
+          const at = Math.min(index, state.room.tasks.length);
+          state.room.tasks.splice(at, 0, restored.task);
+          state.room.version = restored.version;
+          state.room.updatedAt = restored.updatedAt;
+          state.syncAt = new Date();
+          renderDashboard();
+          renderList();
+          updateSyncUI();
+          toast('已恢复');
+        } catch (error) {
+          toast(error.message);
+          sync();
+        }
+      };
+      toast('已删除', { actionLabel: '撤销', onAction: undo, duration: 8000 });
+    } catch (error) {
+      state.room.tasks.splice(Math.min(index, state.room.tasks.length), 0, task);
       renderDashboard();
       renderList();
-      updateSyncUI();
-    } catch (error) {
-      toast(error.message);
+      if (error.status === 404) {
+        toast('这条待办已被对方删除，已为你刷新');
+        sync();
+      } else {
+        toast(error.message);
+      }
     }
   }
 
@@ -934,17 +1040,6 @@
     els.confirmText.textContent = title;
     els.confirmDesc.textContent = text;
     els.confirmOk.textContent = okText;
-    els.confirmModal.hidden = false;
-  }
-
-  function openConfirm(id) {
-    state.confirmTaskId = id;
-    confirmAction = async () => {
-      if (id) await removeTask(id);
-    };
-    els.confirmText.textContent = '删除这条待办？';
-    els.confirmDesc.textContent = '删除后就找不回来了。';
-    els.confirmOk.textContent = '删除';
     els.confirmModal.hidden = false;
   }
 
@@ -1249,10 +1344,12 @@
       const button = event.target.closest('[data-me]');
       if (!button) return;
       const me = button.dataset.me;
+      if (me === state.me) return;
       state.me = me;
       state.newOwner = me;
       lsSet(meKey(state.code), me);
       renderMain();
+      toast(`已切换到${personName(me)}，之后新增默认记在${personName(me)}名下`);
     });
 
     els.ownerChips.addEventListener('click', (event) => {
@@ -1316,6 +1413,10 @@
       renderList();
     });
 
+    els.sampleBanner.addEventListener('click', (event) => {
+      if (event.target.closest('[data-clear-samples]')) clearSamples();
+    });
+
     els.listArea.addEventListener('click', (event) => {
       const actionEl = event.target.closest('[data-action]');
       if (!actionEl) return;
@@ -1327,7 +1428,8 @@
         const task = findTask(id);
         if (!task) return;
         if (task.status === 'done' || task.status === 'dropped') {
-          openMenu(id, actionEl);
+          patchTask(id, { status: 'todo' });
+          toast('已恢复为待办');
         } else {
           patchTask(id, { status: 'done' });
         }
@@ -1346,7 +1448,7 @@
       closeMenu();
       if (!id) return;
       if (action === 'edit') openEdit(id);
-      else if (action === 'delete') openConfirm(id);
+      else if (action === 'delete') removeTask(id);
       else patchTask(id, { status: action });
     });
 
@@ -1505,6 +1607,7 @@
       mainView: $('#mainView'),
       createA: $('#createA'),
       createB: $('#createB'),
+      withSamples: $('#withSamples'),
       createBtn: $('#createBtn'),
       createError: $('#createError'),
       joinCode: $('#joinCode'),
@@ -1524,6 +1627,7 @@
       todayDate: $('#todayDate'),
       todayDone: $('#todayDone'),
       todayTotal: $('#todayTotal'),
+      dashMeta: $('#dashMeta'),
       progressBar: $('#progressBar'),
       progressFill: $('#progressFill'),
       personGrid: $('#personGrid'),
@@ -1539,6 +1643,7 @@
       hideCount: $('#hideCount'),
       statusFilters: $('#statusFilters'),
       ownerFilters: $('#ownerFilters'),
+      sampleBanner: $('#sampleBanner'),
       listArea: $('#listArea'),
       roomCode: $('#roomCode'),
       copyCodeBtn: $('#copyCodeBtn'),
