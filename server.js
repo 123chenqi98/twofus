@@ -20,7 +20,9 @@ const OWNERS = new Set(['a', 'b', 'shared']);
 const STATUSES = new Set(['todo', 'doing', 'done', 'dropped']);
 const MAX_BODY = 64 * 1024;
 const MAX_ROOMS = 5000;
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
+const MAX_TAG = 12; // 标签最长字符
+const MAX_ORDER = 100000; // 手动排序值上限
 const MAX_TASKS = 1000; // 单空间有效任务上限
 const MAX_ROOM_NAME = 20; // 空间名最大长度
 const TRASH_RETENTION_MS = 30 * 24 * 60 * 60 * 1000; // 软删除保留 30 天
@@ -87,6 +89,30 @@ function isValidStatus(status) {
   return STATUSES.has(status);
 }
 
+// 解析截止时间：null/缺省 → null；合法日期 → ISO 字符串；非法 → null 并标记错误
+function parseDueAt(value) {
+  if (value === null || value === undefined) return { ok: true, dueAt: null };
+  const time = Date.parse(value);
+  if (Number.isNaN(time)) return { ok: false };
+  return { ok: true, dueAt: new Date(time).toISOString() };
+}
+
+// 校验排序值：有限数字且在 0–MAX_ORDER 之间
+function isValidOrder(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 && n <= MAX_ORDER;
+}
+
+// 计算未传 order 时的默认值：当前空间有效任务最大 order + 1（不含已删除）
+function nextOrder(room) {
+  let max = -1;
+  for (const task of room.tasks) {
+    if (task.deletedAt) continue;
+    if (Number.isFinite(task.order) && task.order > max) max = task.order;
+  }
+  return max + 1;
+}
+
 function touchRoom(room) {
   room.version += 1;
   room.updatedAt = nowIso();
@@ -124,12 +150,40 @@ function migrateStore(parsed) {
       room.tasks = [];
       changed = true;
     }
-    for (const task of room.tasks) {
-      if (task && task.deletedAt === undefined) {
+    room.tasks.forEach((task, index) => {
+      if (!task || typeof task !== 'object') return;
+      if (task.deletedAt === undefined) {
         task.deletedAt = null;
         changed = true;
       }
-    }
+      // schema v3：标签
+      if (typeof task.tag !== 'string') {
+        task.tag = '';
+        changed = true;
+      } else {
+        const cleanedTag = cleanText(task.tag, MAX_TAG);
+        if (cleanedTag !== task.tag) {
+          task.tag = cleanedTag;
+          changed = true;
+        }
+      }
+      // schema v3：手动排序，非法时回退为数组序号
+      if (!Number.isFinite(task.order) || task.order < 0 || task.order > MAX_ORDER) {
+        task.order = index;
+        changed = true;
+      }
+      // schema v3：截止时间，缺失或非法都置 null，不阻断迁移
+      if (task.dueAt === undefined) {
+        task.dueAt = null;
+        changed = true;
+      } else if (
+        task.dueAt !== null &&
+        (typeof task.dueAt !== 'string' || Number.isNaN(Date.parse(task.dueAt)))
+      ) {
+        task.dueAt = null;
+        changed = true;
+      }
+    });
   }
   return { store: parsed, changed };
 }
@@ -144,7 +198,7 @@ async function loadStore() {
         const result = migrateStore(parsed);
         store = result.store;
         if (result.changed) {
-          console.log('[store] 已迁移到 schema v2');
+          console.log(`[store] 已迁移到 schema v${SCHEMA_VERSION}`);
           scheduleSave();
         }
         return;
@@ -248,6 +302,9 @@ function seedTasks() {
     completedAt: null,
     droppedAt: null,
     deletedAt: null,
+    tag: '',
+    order: 0,
+    dueAt: null,
     ...patch
   });
   return [
@@ -279,7 +336,7 @@ function seedTasks() {
       createdBy: 'b',
       completedAt: new Date(now - 1800e3).toISOString()
     })
-  ];
+  ].map((task, index) => ({ ...task, order: index }));
 }
 
 function createRoom(nameA, nameB, withSamples) {
@@ -376,6 +433,18 @@ function applyTaskPatch(task, body) {
       task.droppedAt = null;
     }
     task.status = body.status;
+  }
+  if (typeof body.tag === 'string') {
+    task.tag = cleanText(body.tag, MAX_TAG);
+  }
+  if (body.order !== undefined) {
+    if (!isValidOrder(body.order)) return '排序值不合法';
+    task.order = Number(body.order);
+  }
+  if (body.dueAt !== undefined) {
+    const due = parseDueAt(body.dueAt);
+    if (!due.ok) return '截止时间格式不正确';
+    task.dueAt = due.dueAt;
   }
   task.updatedAt = nowIso();
   return null;
@@ -621,6 +690,21 @@ async function handleApi(req, res, pathname) {
     const note = cleanText(body.note, 200);
     const owner = isValidOwner(body.owner) ? body.owner : 'a';
     const createdBy = body.createdBy === 'b' ? 'b' : 'a';
+    const tag = cleanText(body.tag, MAX_TAG);
+    const due = parseDueAt(body.dueAt);
+    if (!due.ok) {
+      fail(res, 400, '截止时间格式不正确');
+      return;
+    }
+    let order;
+    if (body.order === undefined) {
+      order = nextOrder(room);
+    } else if (!isValidOrder(body.order)) {
+      fail(res, 400, '排序值不合法');
+      return;
+    } else {
+      order = Number(body.order);
+    }
     if (!title) {
       fail(res, 400, '先写点要做的事吧');
       return;
@@ -637,7 +721,10 @@ async function handleApi(req, res, pathname) {
       updatedAt: now,
       completedAt: null,
       droppedAt: null,
-      deletedAt: null
+      deletedAt: null,
+      tag,
+      order,
+      dueAt: due.dueAt
     };
     room.tasks.push(task);
     touchRoom(room);

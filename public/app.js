@@ -41,6 +41,23 @@
     ['done', '已完成'],
     ['dropped', '已放弃']
   ];
+  const DUE_FILTERS = [
+    ['all', '全部日期'],
+    ['today', '今天到期'],
+    ['overdue', '已逾期'],
+    ['none', '无日期']
+  ];
+  const WEEKDAY_INDEX = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 日: 0, 天: 0 };
+  const MAX_TAG = 12;
+  const MAX_BULK = 100;
+  const LONG_PRESS_MS = 200;
+  const SHORTCUTS = [
+    ['n', '聚焦新增输入框'],
+    ['/', '聚焦搜索框'],
+    ['?', '打开快捷键帮助'],
+    ['Esc', '关闭弹窗 / 退出选择模式'],
+    ['Cmd / Ctrl + Enter', '备注中快速新增、编辑弹窗中保存']
+  ];
 
   const state = {
     code: null,
@@ -52,6 +69,10 @@
     hideDone: false,
     status: 'all',
     owner: 'all',
+    tag: 'all',
+    due: 'all',
+    selectMode: false,
+    bulkBusy: false,
     syncAt: null,
     syncing: false,
     editingId: null,
@@ -63,6 +84,7 @@
     searchTimer: null,
     pollTimer: null
   };
+  const selectedIds = new Set();
 
   let els = {};
 
@@ -125,6 +147,160 @@
     const now = new Date();
     if (year === now.getFullYear()) return `${month}月${day}日`;
     return `${year}年${month}月${day}日`;
+  }
+
+  function tomorrowKey() {
+    const d = new Date();
+    d.setDate(d.getDate() + 1);
+    return dayKeyOf(d);
+  }
+
+  // ---------- 快速录入解析（纯前端规则，不调用模型/接口） ----------
+
+  function matchOwnerName(name, room) {
+    const lower = String(name || '').toLowerCase();
+    if (!lower) return null;
+    if (lower === '共同' || lower === 'shared') return 'shared';
+    if (room && room.names) {
+      if (room.names.a && lower === String(room.names.a).toLowerCase()) return 'a';
+      if (room.names.b && lower === String(room.names.b).toLowerCase()) return 'b';
+    }
+    return null;
+  }
+
+  function setHourMin(d, hh, mm) {
+    let h = 23;
+    let min = 59;
+    if (hh !== undefined && hh !== '') {
+      h = Math.min(23, Math.max(0, parseInt(hh, 10)));
+      min = mm !== undefined && mm !== '' ? Math.min(59, Math.max(0, parseInt(mm, 10))) : 0;
+    }
+    d.setHours(h, min, 0, 0);
+  }
+
+  // 匹配日期词（含可选紧跟的 HH:mm），返回完整命中串与 ISO；无命中返回 null
+  function matchDueExpression(text) {
+    const timeSuffix = '(?:\\s*(\\d{1,2}):(\\d{2}))?';
+    let m = text.match(new RegExp('(今天|明天|后天)' + timeSuffix));
+    if (m) {
+      const offset = m[1] === '今天' ? 0 : m[1] === '明天' ? 1 : 2;
+      const d = new Date();
+      d.setDate(d.getDate() + offset);
+      setHourMin(d, m[2], m[3]);
+      return { matched: m[0], iso: d.toISOString() };
+    }
+    m = text.match(new RegExp('(下周|周)([一二三四五六日天])' + timeSuffix));
+    if (m) {
+      const target = WEEKDAY_INDEX[m[2]];
+      const d = new Date();
+      d.setHours(0, 0, 0, 0);
+      let diff = (target - d.getDay() + 7) % 7;
+      if (m[1] === '下周') diff += 7;
+      d.setDate(d.getDate() + diff);
+      setHourMin(d, m[3], m[4]);
+      if (m[1] === '周' && d.getTime() <= Date.now()) d.setDate(d.getDate() + 7);
+      return { matched: m[0], iso: d.toISOString() };
+    }
+    m = text.match(new RegExp('(\\d{1,2})月(\\d{1,2})日' + timeSuffix));
+    if (m) {
+      const now = new Date();
+      const d = new Date(now.getFullYear(), parseInt(m[1], 10) - 1, parseInt(m[2], 10));
+      setHourMin(d, m[3], m[4]);
+      if (d.getTime() <= Date.now()) d.setFullYear(d.getFullYear() + 1);
+      return { matched: m[0], iso: d.toISOString() };
+    }
+    m = text.match(new RegExp('(\\d{1,2})[-/](\\d{1,2})' + timeSuffix));
+    if (m) {
+      const now = new Date();
+      const d = new Date(now.getFullYear(), parseInt(m[1], 10) - 1, parseInt(m[2], 10));
+      setHourMin(d, m[3], m[4]);
+      if (d.getTime() <= Date.now()) d.setFullYear(d.getFullYear() + 1);
+      return { matched: m[0], iso: d.toISOString() };
+    }
+    return null;
+  }
+
+  function parseQuickInput(raw, room) {
+    let text = String(raw == null ? '' : raw);
+    let tag = '';
+    let owner = null;
+    let dueAt = null;
+    const tokens = [];
+
+    // 标签：只取第一个 #标签，并从标题移除
+    const tagMatch = text.match(/#([^\s#]{1,12})/);
+    if (tagMatch) {
+      tag = tagMatch[1];
+      text = text.replace(tagMatch[0], ' ');
+    }
+
+    // 归属：匹配成员名/共同/shared；匹配不到则保留原文（不从标题移除）
+    const ownerMatch = text.match(/@([^\s@]+)/);
+    if (ownerMatch) {
+      const key = matchOwnerName(ownerMatch[1], room);
+      if (key) {
+        owner = key;
+        text = text.replace(ownerMatch[0], ' ');
+      }
+    }
+
+    // 日期：命中后从标题移除
+    const due = matchDueExpression(text);
+    if (due) {
+      dueAt = due.iso;
+      text = text.replace(due.matched, ' ');
+    }
+
+    const title = text.replace(/\s+/g, ' ').trim();
+    if (dueAt) tokens.push({ kind: 'due', label: formatDue(dueAt) });
+    if (owner) tokens.push({ kind: 'owner', label: `@${ownerLabel(owner)}` });
+    if (tag) tokens.push({ kind: 'tag', label: `#${tag}` });
+
+    return { title, tag, owner, dueAt, tokens };
+  }
+
+  function formatDue(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    const key = dayKeyOf(d);
+    const time = clockOf(d);
+    if (key === todayKey()) return `今天 ${time}`;
+    if (key === tomorrowKey()) return `明天 ${time}`;
+    return `${d.getMonth() + 1}月${d.getDate()}日 ${time}`;
+  }
+
+  function isOverdue(task) {
+    if (!task.dueAt) return false;
+    if (task.status === 'done' || task.status === 'dropped') return false;
+    return Date.parse(task.dueAt) < Date.now();
+  }
+
+  function duePillHtml(task) {
+    if (!task.dueAt) return '';
+    const overdue = isOverdue(task);
+    const label = overdue ? '已逾期' : formatDue(task.dueAt);
+    return `<span class="pill due-pill${overdue ? ' due-overdue' : ''}">${esc(label)}</span>`;
+  }
+
+  function toLocalInputValue(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  // 编辑弹窗快捷截止时间
+  function quickDueAt(kind) {
+    const d = new Date();
+    if (kind === 'tomorrow') d.setDate(d.getDate() + 1);
+    else if (kind === 'later') d.setDate(d.getDate() + 2);
+    else if (kind === 'nextMonday') {
+      const diff = (1 - d.getDay() + 7) % 7 || 7;
+      d.setDate(d.getDate() + diff);
+    }
+    d.setHours(23, 59, 0, 0);
+    return d.toISOString();
   }
 
   function ownerLabel(owner) {
@@ -381,12 +557,21 @@
     els.spaceName.textContent = state.room.name || `${state.room.names.a} & ${state.room.names.b}`;
     els.addAsName.textContent = personName(state.me);
     els.roomCode.textContent = state.code;
+    // 同步后清理已不存在的选中项，避免批量计数虚高
+    if (selectedIds.size) {
+      const validIds = new Set(state.room.tasks.filter((task) => !task.deletedAt).map((task) => task.id));
+      Array.from(selectedIds).forEach((id) => {
+        if (!validIds.has(id)) selectedIds.delete(id);
+      });
+    }
     renderIdentitySwitch();
     renderDashboard();
     renderOwnerChips();
     renderViewTabs();
     renderStatusFilters();
     renderOwnerFilters();
+    renderFilterTags();
+    renderFilterDue();
     renderList();
     renderFilterState();
     maybeShowTour();
@@ -498,12 +683,43 @@
       .join('');
   }
 
+  function renderFilterTags() {
+    const tags = Array.from(
+      new Set(
+        state.room.tasks
+          .filter((task) => !task.deletedAt && task.tag)
+          .map((task) => task.tag)
+      )
+    ).slice(0, 12);
+    const options = [['all', '全部标签'], ...tags.map((tag) => [tag, `#${tag}`])];
+    els.filterTags.innerHTML = `
+      <h4 class="filter-group-title">标签</h4>
+      <div class="owner-chips filter-chips" role="group" aria-label="按标签筛选">
+        ${options
+          .map(([key, label]) => `<button class="filter-chip" type="button" data-tag-filter="${esc(key)}" aria-pressed="${state.tag === key}">${esc(label)}</button>`)
+          .join('')}
+      </div>`;
+  }
+
+  function renderFilterDue() {
+    els.filterDue.innerHTML = `
+      <h4 class="filter-group-title">截止</h4>
+      <div class="owner-chips filter-chips" role="group" aria-label="按截止日期筛选">
+        ${DUE_FILTERS
+          .map(([key, label]) => `<button class="filter-chip" type="button" data-due-filter="${key}" aria-pressed="${state.due === key}">${label}</button>`)
+          .join('')}
+      </div>`;
+  }
+
   // ---------- 筛选弹窗 ----------
 
   function activeFilterChips() {
     const chips = [];
     if (state.status !== 'all') chips.push({ key: 'status', label: STATUS_LABEL[state.status] || '状态' });
     if (state.owner !== 'all') chips.push({ key: 'owner', label: ownerLabel(state.owner) });
+    if (state.tag !== 'all') chips.push({ key: 'tag', label: `#${state.tag}` });
+    const dueOption = DUE_FILTERS.find(([key]) => key === state.due);
+    if (state.due !== 'all' && dueOption) chips.push({ key: 'due', label: dueOption[1] });
     if (state.hideDone) chips.push({ key: 'hide', label: '隐藏已完成' });
     return chips;
   }
@@ -533,6 +749,8 @@
   function openFilter() {
     renderStatusFilters();
     renderOwnerFilters();
+    renderFilterTags();
+    renderFilterDue();
     renderFilterState();
     els.filterModal.hidden = false;
     activateModal(els.filterModal, { initialFocus: els.filterClose });
@@ -546,9 +764,13 @@
   function resetFilters() {
     state.status = 'all';
     state.owner = 'all';
+    state.tag = 'all';
+    state.due = 'all';
     state.hideDone = false;
     renderStatusFilters();
     renderOwnerFilters();
+    renderFilterTags();
+    renderFilterDue();
     renderFilterState();
     renderList();
   }
@@ -575,6 +797,24 @@
     }
     if (state.owner !== 'all') {
       list = list.filter((task) => task.owner === state.owner);
+    }
+    if (state.tag !== 'all') {
+      list = list.filter((task) => task.tag === state.tag);
+    }
+    if (state.due !== 'all') {
+      const now = Date.now();
+      const today = todayKey();
+      list = list.filter((task) => {
+        if (state.due === 'today') return Boolean(task.dueAt) && dayKeyOf(task.dueAt) === today;
+        if (state.due === 'overdue') {
+          return Boolean(task.dueAt) &&
+            Date.parse(task.dueAt) < now &&
+            task.status !== 'done' &&
+            task.status !== 'dropped';
+        }
+        if (state.due === 'none') return !task.dueAt;
+        return true;
+      });
     }
     const query = state.search.trim().toLowerCase();
     if (query) {
@@ -642,6 +882,9 @@
     els.listArea.innerHTML = keys
       .map((key) => {
         const tasks = groups.get(key).slice().sort((x, y) => {
+          const ox = Number.isFinite(x.order) ? x.order : 0;
+          const oy = Number.isFinite(y.order) ? y.order : 0;
+          if (ox !== oy) return ox - oy;
           const rank = (STATUS_RANK[x.status] ?? 9) - (STATUS_RANK[y.status] ?? 9);
           if (rank !== 0) return rank;
           return new Date(x.createdAt) - new Date(y.createdAt);
@@ -659,11 +902,19 @@
         `;
       })
       .join('');
+
+    syncDragState();
+    renderBulkBar();
   }
 
   function emptyHtml(hiddenCount) {
     const isFiltering =
-      state.hideDone || Boolean(state.search.trim()) || state.status !== 'all' || state.owner !== 'all';
+      state.hideDone ||
+      Boolean(state.search.trim()) ||
+      state.status !== 'all' ||
+      state.owner !== 'all' ||
+      state.tag !== 'all' ||
+      state.due !== 'all';
     if (isFiltering) {
       const title = hiddenCount && state.hideDone ? '已隐藏所有完成项' : '没有符合条件的待办';
       const desc =
@@ -689,13 +940,24 @@
       </div></div>`;
   }
 
+  function dragEnabled() {
+    if (state.selectMode) return false;
+    if (state.hideDone || state.search.trim()) return false;
+    return state.status === 'all' && state.owner === 'all' && state.tag === 'all' && state.due === 'all';
+  }
+
   function taskHtml(task) {
     const createdBy = personName(task.createdBy) || '';
+    const tagHtml = task.tag
+      ? `<button type="button" class="pill tag-pill" data-action="tag-filter" data-tag="${esc(task.tag)}">#${esc(task.tag)}</button>`
+      : '';
     const meta = [
       `<span class="pill owner-${task.owner}">${esc(ownerLabel(task.owner))}</span>`,
       `<span class="pill status-${task.status}">${STATUS_LABEL[task.status]}</span>`,
+      tagHtml,
+      duePillHtml(task),
       `<span class="meta-time">${esc(createdBy)} 添加 · ${clockOf(task.createdAt)}</span>`
-    ];
+    ].filter(Boolean);
     if (task.status === 'done' && task.completedAt) {
       meta.push(`<span class="meta-time">完成 ${clockOf(task.completedAt)}</span>`);
     }
@@ -706,8 +968,27 @@
       ? `恢复「${task.title}」为待办`
       : `完成「${task.title}」`;
 
+    const checkboxHtml = state.selectMode
+      ? `<input type="checkbox" class="task-select" data-action="select" ${selectedIds.has(task.id) ? 'checked' : ''} aria-label="选择「${esc(task.title)}」">`
+      : '';
+    const moveHtml = touchMoveId === task.id
+      ? `<span class="task-move">
+          <button type="button" class="task-move-btn" data-action="move-up" aria-label="上移「${esc(task.title)}」">▲</button>
+          <button type="button" class="task-move-btn" data-action="move-down" aria-label="下移「${esc(task.title)}」">▼</button>
+        </span>`
+      : '';
+    const dragHtml = `<button type="button" class="task-drag" data-action="drag" aria-label="拖动排序「${esc(task.title)}」" title="拖动排序">⋮⋮</button>${moveHtml}`;
+    const classes = [
+      'task',
+      task.status,
+      state.selectMode ? 'is-selecting' : '',
+      dragEnabled() ? 'is-draggable' : ''
+    ].filter(Boolean).join(' ');
+
     return `
-      <article class="task ${task.status}" data-id="${task.id}">
+      <article class="${classes}" data-id="${task.id}">
+        ${checkboxHtml}
+        ${dragHtml}
         <button class="task-check" type="button" data-action="toggle" aria-label="${esc(toggleLabel)}">
           <svg class="ic-check" viewBox="0 0 24 24" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7"></path></svg>
           <svg class="ic-x" viewBox="0 0 24 24" fill="none" stroke-width="3" stroke-linecap="round" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"></path></svg>
@@ -920,19 +1201,40 @@
     return state.room ? state.room.tasks.find((task) => task.id === id) : null;
   }
 
+  function renderQuickPreview() {
+    const parsed = parseQuickInput(els.newTitle.value, state.room);
+    if (!parsed.tokens.length) {
+      els.quickPreview.hidden = true;
+      els.quickPreview.innerHTML = '';
+      return;
+    }
+    els.quickPreview.hidden = false;
+    els.quickPreview.innerHTML = parsed.tokens
+      .map((token) => `<span class="quick-chip" data-kind="${token.kind}">${esc(token.label)}</span>`)
+      .join('');
+  }
+
   async function addTask() {
-    const title = els.newTitle.value.trim();
-    if (!title) {
+    const parsed = parseQuickInput(els.newTitle.value, state.room);
+    if (!parsed.title) {
       els.newTitle.focus();
       return;
     }
     const note = els.newNote.value.trim();
-    const owner = state.newOwner || state.me;
+    // 明确的 @归属 覆盖归属 chip；否则用 chip / 当前身份
+    const owner = parsed.owner || state.newOwner || state.me;
     els.addBtn.disabled = true;
     try {
       const data = await api(`/api/rooms/${state.code}/tasks`, {
         method: 'POST',
-        body: JSON.stringify({ title, note, owner, createdBy: state.me })
+        body: JSON.stringify({
+          title: parsed.title,
+          note,
+          owner,
+          createdBy: state.me,
+          tag: parsed.tag,
+          dueAt: parsed.dueAt
+        })
       });
       state.room.tasks.push(data.task);
       state.room.version = data.version;
@@ -941,7 +1243,9 @@
       els.newTitle.value = '';
       els.newNote.value = '';
       collapseNote();
+      renderQuickPreview();
       renderDashboard();
+      renderFilterTags();
       renderList();
       updateSyncUI();
       els.newTitle.focus();
@@ -1176,14 +1480,42 @@
       .join('');
   }
 
+  const EDIT_DUE_OPTIONS = [
+    ['today', '今天 23:59'],
+    ['tomorrow', '明天 23:59'],
+    ['later', '后天 23:59'],
+    ['nextMonday', '下周一 23:59'],
+    ['clear', '清除']
+  ];
+
+  function renderEditDueChips() {
+    els.editDueChips.innerHTML = EDIT_DUE_OPTIONS
+      .map(([kind, label]) => `<button type="button" class="filter-chip" data-due-quick="${kind}">${label}</button>`)
+      .join('');
+  }
+
+  function setEditDue(iso) {
+    if (!state.editDraft) return;
+    state.editDraft.dueAt = iso;
+    els.editDueInput.value = toLocalInputValue(iso);
+  }
+
   function openEdit(id) {
     const task = findTask(id);
     if (!task) return;
     state.editingId = id;
-    state.editDraft = { owner: task.owner, status: task.status };
+    state.editDraft = {
+      owner: task.owner,
+      status: task.status,
+      tag: task.tag || '',
+      dueAt: task.dueAt || null
+    };
     els.editTitleInput.value = task.title;
     els.editNoteInput.value = task.note || '';
+    els.editTagInput.value = task.tag || '';
+    els.editDueInput.value = toLocalInputValue(task.dueAt);
     renderEditChips();
+    renderEditDueChips();
     els.editModal.hidden = false;
     activateModal(els.editModal, { initialFocus: els.editTitleInput });
     requestAnimationFrame(() => els.editTitleInput.select());
@@ -1206,6 +1538,9 @@
       toast('标题不能为空');
       return;
     }
+    const tag = els.editTagInput.value.trim().slice(0, MAX_TAG);
+    const dueRaw = els.editDueInput.value;
+    const dueAt = dueRaw ? new Date(dueRaw).toISOString() : null;
     const original = els.editSave.textContent;
     els.editSave.disabled = true;
     els.editSave.textContent = '保存中…';
@@ -1214,9 +1549,14 @@
         title,
         note: els.editNoteInput.value.trim(),
         owner: state.editDraft.owner,
-        status: state.editDraft.status
+        status: state.editDraft.status,
+        tag,
+        dueAt
       });
-      if (ok) closeEdit();
+      if (ok) {
+        renderFilterTags();
+        closeEdit();
+      }
     } finally {
       els.editSave.disabled = false;
       els.editSave.textContent = original;
@@ -1615,6 +1955,283 @@
     els.dashPopover.style.top = `${Math.max(12, top)}px`;
   }
 
+  // ---------- 拖拽排序 ----------
+
+  let dragId = null;
+  let touchMoveId = null;
+  let longPressTimer = null;
+
+  function syncDragState() {
+    const enabled = dragEnabled();
+    $$('.task', els.listArea).forEach((article) => {
+      article.draggable = enabled;
+    });
+  }
+
+  function clearDragOver() {
+    $$('.task.drag-over', els.listArea).forEach((el) => el.classList.remove('drag-over'));
+  }
+
+  async function persistGroupOrder(groupEl) {
+    const articles = $$('.task[data-id]', groupEl);
+    const snapshot = articles.map((el) => {
+      const task = findTask(el.dataset.id);
+      return { id: el.dataset.id, order: task ? task.order : 0 };
+    });
+    const updates = [];
+    articles.forEach((el, index) => {
+      const task = findTask(el.dataset.id);
+      if (task && task.order !== index) {
+        task.order = index; // 乐观更新
+        updates.push({ id: el.dataset.id, order: index });
+      }
+    });
+    if (!updates.length) return;
+    if (updates.length > MAX_BULK) {
+      snapshot.forEach((item) => {
+        const task = findTask(item.id);
+        if (task) task.order = item.order;
+      });
+      renderList();
+      toast('一次最多调整 100 条，请分批操作');
+      return;
+    }
+    try {
+      for (const update of updates) {
+        await api(`/api/rooms/${state.code}/tasks/${update.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ order: update.order })
+        });
+      }
+    } catch (error) {
+      snapshot.forEach((item) => {
+        const task = findTask(item.id);
+        if (task) task.order = item.order;
+      });
+      renderList();
+      toast('排序保存失败，已恢复原顺序');
+      sync();
+    }
+  }
+
+  function handleDragStart(event) {
+    const article = event.target.closest('.task[data-id]');
+    if (!article || !dragEnabled()) {
+      event.preventDefault();
+      return;
+    }
+    dragId = article.dataset.id;
+    article.classList.add('dragging');
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = 'move';
+      try { event.dataTransfer.setData('text/plain', dragId); } catch { /* ignore */ }
+    }
+  }
+
+  function handleDragOver(event) {
+    if (!dragId) return;
+    const dragged = els.listArea.querySelector(`.task[data-id="${CSS.escape(dragId)}"]`);
+    const target = event.target.closest('.task[data-id]');
+    if (!dragged || !target || target === dragged) return;
+    if (dragged.closest('.task-group') !== target.closest('.task-group')) return; // 仅同组
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+    clearDragOver();
+    target.classList.add('drag-over');
+  }
+
+  function handleDrop(event) {
+    if (!dragId) return;
+    const dragged = els.listArea.querySelector(`.task[data-id="${CSS.escape(dragId)}"]`);
+    const target = event.target.closest('.task[data-id]');
+    if (!dragged || !target || target === dragged) return;
+    if (dragged.closest('.task-group') !== target.closest('.task-group')) return;
+    event.preventDefault();
+    const groupEl = dragged.closest('.task-list');
+    const rect = target.getBoundingClientRect();
+    const insertAfter = event.clientY > rect.top + rect.height / 2;
+    target.insertAdjacentElement(insertAfter ? 'afterend' : 'beforebegin', dragged);
+    clearDragOver();
+    persistGroupOrder(groupEl);
+  }
+
+  function handleDragEnd() {
+    dragId = null;
+    clearDragOver();
+    $$('.task.dragging', els.listArea).forEach((el) => el.classList.remove('dragging'));
+  }
+
+  // 移动端（触屏）长按 200ms 进入移动模式，显示上/下移按钮（HTML5 DnD 在触屏不可用的降级方案）
+  function handleDragPointerDown(event) {
+    if (event.pointerType !== 'touch') return;
+    const handle = event.target.closest('[data-action="drag"]');
+    if (!handle || !dragEnabled()) return;
+    const article = handle.closest('.task[data-id]');
+    if (!article) return;
+    const startY = event.clientY;
+    const id = article.dataset.id;
+    clearTimeout(longPressTimer);
+    longPressTimer = setTimeout(() => {
+      touchMoveId = id;
+      renderList();
+      toast('使用上下按钮调整顺序');
+    }, LONG_PRESS_MS);
+    const cancel = () => {
+      clearTimeout(longPressTimer);
+      article.removeEventListener('pointermove', onMove);
+      article.removeEventListener('pointerup', cancel);
+      article.removeEventListener('pointercancel', cancel);
+    };
+    const onMove = (moveEvent) => {
+      if (Math.abs(moveEvent.clientY - startY) > 10) cancel();
+    };
+    article.addEventListener('pointermove', onMove);
+    article.addEventListener('pointerup', cancel);
+    article.addEventListener('pointercancel', cancel);
+  }
+
+  function moveTask(id, dir) {
+    const article = els.listArea.querySelector(`.task[data-id="${CSS.escape(id)}"]`);
+    if (!article) return;
+    const groupEl = article.closest('.task-list');
+    const sibling = dir < 0 ? article.previousElementSibling : article.nextElementSibling;
+    if (!sibling || !sibling.classList || !sibling.classList.contains('task')) {
+      toast('已经到这一组的边缘了');
+      return;
+    }
+    if (dir < 0) sibling.before(article);
+    else sibling.after(article);
+    persistGroupOrder(groupEl);
+  }
+
+  // ---------- 批量操作 ----------
+
+  function enterSelectMode() {
+    state.selectMode = true;
+    state.bulkBusy = false;
+    selectedIds.clear();
+    touchMoveId = null;
+    els.selectBtn.setAttribute('aria-pressed', 'true');
+    document.body.classList.add('bulk-open');
+    renderList();
+  }
+
+  function exitSelectMode() {
+    state.selectMode = false;
+    state.bulkBusy = false;
+    selectedIds.clear();
+    els.selectBtn.setAttribute('aria-pressed', 'false');
+    document.body.classList.remove('bulk-open');
+    renderList();
+  }
+
+  function toggleSelect(id) {
+    if (selectedIds.has(id)) {
+      selectedIds.delete(id);
+    } else {
+      if (selectedIds.size >= MAX_BULK) {
+        toast(`最多选择 ${MAX_BULK} 条`);
+        return;
+      }
+      selectedIds.add(id);
+    }
+    renderList();
+  }
+
+  function renderBulkBar() {
+    if (!state.selectMode) {
+      els.bulkBar.hidden = true;
+      return;
+    }
+    els.bulkBar.hidden = false;
+    els.bulkCount.textContent = `已选 ${selectedIds.size} 条`;
+    const disabled = state.bulkBusy || selectedIds.size === 0;
+    [els.bulkComplete, els.bulkOwner, els.bulkDelete].forEach((button) => {
+      button.disabled = disabled;
+    });
+  }
+
+  function selectedTasks() {
+    return Array.from(selectedIds).map(findTask).filter(Boolean);
+  }
+
+  async function runBulk(mutator, successText) {
+    const tasks = selectedTasks();
+    if (!tasks.length || state.bulkBusy) return;
+    state.bulkBusy = true;
+    renderBulkBar();
+    let count = 0;
+    try {
+      for (const task of tasks) {
+        await mutator(task);
+        count += 1;
+      }
+      toast(`${successText} ${count} 条`);
+      exitSelectMode();
+      await sync();
+    } catch (error) {
+      toast(error.message);
+      state.bulkBusy = false;
+      renderBulkBar();
+      sync();
+    }
+  }
+
+  function bulkComplete() {
+    runBulk(
+      (task) => api(`/api/rooms/${state.code}/tasks/${task.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: 'done' })
+      }),
+      '已完成'
+    );
+  }
+
+  function bulkDelete() {
+    askConfirm({
+      title: `删除选中的 ${selectedIds.size} 条待办？`,
+      text: '删除后 10 分钟内可在刷新后的清单中联系恢复，此操作仅软删除。',
+      okText: '删除',
+      onOk: () => runBulk(
+        (task) => api(`/api/rooms/${state.code}/tasks/${task.id}`, { method: 'DELETE' }),
+        '已删除'
+      )
+    });
+  }
+
+  function openBulkOwner() {
+    if (!selectedIds.size || state.bulkBusy) return;
+    els.bulkOwnerChips.innerHTML = OWNERS
+      .map((key) => `<button type="button" data-bulk-owner="${key}">${esc(ownerLabel(key))}</button>`)
+      .join('');
+    els.bulkOwnerModal.hidden = false;
+    activateModal(els.bulkOwnerModal, { initialFocus: $('button', els.bulkOwnerChips) });
+  }
+
+  function closeBulkOwner() {
+    els.bulkOwnerModal.hidden = true;
+    deactivateModal(els.bulkOwnerModal);
+  }
+
+  // ---------- 快捷键帮助 ----------
+
+  function renderShortcuts() {
+    els.shortcutList.innerHTML = SHORTCUTS
+      .map(([key, desc]) => `<li><kbd>${esc(key)}</kbd><span>${esc(desc)}</span></li>`)
+      .join('');
+  }
+
+  function openShortcuts() {
+    renderShortcuts();
+    els.shortcutsModal.hidden = false;
+    activateModal(els.shortcutsModal, { initialFocus: els.shortcutsDone });
+  }
+
+  function closeShortcuts() {
+    els.shortcutsModal.hidden = true;
+    deactivateModal(els.shortcutsModal);
+  }
+
   // ---------- 事件 ----------
 
   function bindEvents() {
@@ -1666,6 +2283,7 @@
     });
 
     els.addBtn.addEventListener('click', addTask);
+    els.newTitle.addEventListener('input', renderQuickPreview);
     els.newTitle.addEventListener('keydown', (event) => {
       if (event.key === 'Enter') {
         event.preventDefault();
@@ -1707,10 +2325,32 @@
       const kind = button.dataset.filterClear;
       if (kind === 'status') state.status = 'all';
       else if (kind === 'owner') state.owner = 'all';
+      else if (kind === 'tag') state.tag = 'all';
+      else if (kind === 'due') state.due = 'all';
       else if (kind === 'hide') state.hideDone = false;
       else resetFilters();
       renderStatusFilters();
       renderOwnerFilters();
+      renderFilterTags();
+      renderFilterDue();
+      renderFilterState();
+      renderList();
+    });
+
+    els.filterTags.addEventListener('click', (event) => {
+      const button = event.target.closest('[data-tag-filter]');
+      if (!button) return;
+      state.tag = button.dataset.tagFilter;
+      renderFilterTags();
+      renderFilterState();
+      renderList();
+    });
+
+    els.filterDue.addEventListener('click', (event) => {
+      const button = event.target.closest('[data-due-filter]');
+      if (!button) return;
+      state.due = button.dataset.dueFilter;
+      renderFilterDue();
       renderFilterState();
       renderList();
     });
@@ -1759,12 +2399,49 @@
         }
         return;
       }
+      // 选择模式下，点击行内非按钮区域也切换选中
+      if (state.selectMode) {
+        const anyArticle = event.target.closest('[data-id]');
+        if (anyArticle && !event.target.closest('[data-action]')) {
+          toggleSelect(anyArticle.dataset.id);
+          return;
+        }
+      }
       const actionEl = event.target.closest('[data-action]');
       if (!actionEl) return;
       const article = actionEl.closest('[data-id]');
       if (!article) return;
       const id = article.dataset.id;
       const action = actionEl.dataset.action;
+      if (action === 'select') {
+        toggleSelect(id);
+        return;
+      }
+      if (action === 'tag-filter') {
+        state.tag = actionEl.dataset.tag;
+        renderFilterTags();
+        renderFilterState();
+        renderList();
+        toast(`已按标签 #${state.tag} 筛选`);
+        return;
+      }
+      if (action === 'move-up') {
+        moveTask(id, -1);
+        return;
+      }
+      if (action === 'move-down') {
+        moveTask(id, 1);
+        return;
+      }
+      if (action === 'drag') {
+        if (!dragEnabled()) toast('清除搜索或筛选后可排序');
+        return;
+      }
+      // 选择模式下，常规操作降级为勾选，避免误触完成/编辑
+      if (state.selectMode && (action === 'toggle' || action === 'edit' || action === 'menu')) {
+        toggleSelect(id);
+        return;
+      }
       if (action === 'toggle') {
         const task = findTask(id);
         if (!task) return;
@@ -1780,6 +2457,13 @@
         openMenu(id, actionEl);
       }
     });
+
+    // 桌面 HTML5 拖拽 + 触屏长按（pointerdown 仅在触屏进入移动模式）
+    els.listArea.addEventListener('dragstart', handleDragStart);
+    els.listArea.addEventListener('dragover', handleDragOver);
+    els.listArea.addEventListener('drop', handleDrop);
+    els.listArea.addEventListener('dragend', handleDragEnd);
+    els.listArea.addEventListener('pointerdown', handleDragPointerDown);
 
     els.taskMenu.addEventListener('click', (event) => {
       const button = event.target.closest('[data-menu]');
@@ -1814,6 +2498,38 @@
     els.refreshBtn.addEventListener('click', () => sync(true));
     els.syncRetryBtn.addEventListener('click', () => sync(true));
     els.settingsBtn.addEventListener('click', openSettings);
+
+    els.selectBtn.addEventListener('click', () => {
+      if (state.selectMode) exitSelectMode();
+      else enterSelectMode();
+    });
+    els.bulkCancel.addEventListener('click', exitSelectMode);
+    els.bulkComplete.addEventListener('click', bulkComplete);
+    els.bulkDelete.addEventListener('click', bulkDelete);
+    els.bulkOwner.addEventListener('click', openBulkOwner);
+    els.bulkOwnerChips.addEventListener('click', (event) => {
+      const button = event.target.closest('[data-bulk-owner]');
+      if (!button) return;
+      const owner = button.dataset.bulkOwner;
+      closeBulkOwner();
+      runBulk(
+        (task) => api(`/api/rooms/${state.code}/tasks/${task.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ owner })
+        }),
+        '已改归属'
+      );
+    });
+    els.bulkOwnerClose.addEventListener('click', closeBulkOwner);
+    els.bulkOwnerModal.addEventListener('click', (event) => {
+      if (event.target.dataset.close === 'bulkowner') closeBulkOwner();
+    });
+
+    els.shortcutsClose.addEventListener('click', closeShortcuts);
+    els.shortcutsDone.addEventListener('click', closeShortcuts);
+    els.shortcutsModal.addEventListener('click', (event) => {
+      if (event.target.dataset.close === 'shortcuts') closeShortcuts();
+    });
     els.copyCodeBtn.addEventListener('click', () => copyText(inviteLink()));
     els.dashHelpBtn.addEventListener('click', (event) => {
       event.stopPropagation();
@@ -1911,6 +2627,23 @@
       state.editDraft.status = button.dataset.editStatus;
       renderEditChips();
     });
+    els.editDueChips.addEventListener('click', (event) => {
+      const button = event.target.closest('[data-due-quick]');
+      if (!button || !state.editDraft) return;
+      const kind = button.dataset.dueQuick;
+      setEditDue(kind === 'clear' ? null : quickDueAt(kind));
+    });
+    els.editDueInput.addEventListener('input', () => {
+      if (!state.editDraft) return;
+      const value = els.editDueInput.value;
+      state.editDraft.dueAt = value ? new Date(value).toISOString() : null;
+    });
+    els.editModal.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+        event.preventDefault();
+        saveEdit();
+      }
+    });
     els.editSave.addEventListener('click', saveEdit);
     els.editTitleInput.addEventListener('keydown', (event) => {
       if (event.key === 'Enter') {
@@ -1950,20 +2683,43 @@
     });
 
     document.addEventListener('keydown', (event) => {
-      if (event.key !== 'Escape') return;
-      closePopover();
-      closeDashPopover();
-      if (!els.taskMenu.hidden) {
-        closeMenu();
+      if (event.key === 'Escape') {
+        closePopover();
+        closeDashPopover();
+        if (!els.taskMenu.hidden) {
+          closeMenu();
+          return;
+        }
+        const top = modalStack[modalStack.length - 1];
+        if (top === els.roomDeleteModal) { closeRoomDelete(); return; }
+        if (top === els.confirmModal) { closeConfirm(); return; }
+        if (top === els.bulkOwnerModal) { closeBulkOwner(); return; }
+        if (top === els.shortcutsModal) { closeShortcuts(); return; }
+        if (top === els.filterModal) { closeFilter(); return; }
+        if (top === els.tourModal) { finishTour(); return; }
+        if (top === els.editModal) { closeEdit(); return; }
+        if (top === els.settingsModal) { closeSettings(); return; }
+        if (state.selectMode) {
+          exitSelectMode();
+          return;
+        }
         return;
       }
-      const top = modalStack[modalStack.length - 1];
-      if (top === els.roomDeleteModal) closeRoomDelete();
-      else if (top === els.confirmModal) closeConfirm();
-      else if (top === els.filterModal) closeFilter();
-      else if (top === els.tourModal) finishTour();
-      else if (top === els.editModal) closeEdit();
-      else if (top === els.settingsModal) closeSettings();
+      // 字符快捷键：输入态、弹窗打开或不在主视图时不触发
+      const target = event.target;
+      const tagName = (target && target.tagName ? target.tagName : '').toLowerCase();
+      const typing = tagName === 'input' || tagName === 'textarea' || (target && target.isContentEditable);
+      if (typing || modalStack.length || els.mainView.hidden || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.key === 'n') {
+        event.preventDefault();
+        els.newTitle.focus();
+      } else if (event.key === '/') {
+        event.preventDefault();
+        els.searchInput.focus();
+      } else if (event.key === '?') {
+        event.preventDefault();
+        openShortcuts();
+      }
     });
 
     window.addEventListener('resize', () => {
@@ -2028,6 +2784,8 @@
       noteToggle: $('#noteToggle'),
       ownerChips: $('#ownerChips'),
       addBtn: $('#addBtn'),
+      quickPreview: $('#quickPreview'),
+      selectBtn: $('#selectBtn'),
       viewTabs: $('#viewTabs'),
       searchInput: $('#searchInput'),
       filterBtn: $('#filterBtn'),
@@ -2055,9 +2813,25 @@
       editNoteInput: $('#editNoteInput'),
       editOwnerChips: $('#editOwnerChips'),
       editStatusChips: $('#editStatusChips'),
+      editTagInput: $('#editTagInput'),
+      editDueChips: $('#editDueChips'),
+      editDueInput: $('#editDueInput'),
       editClose: $('#editClose'),
       editCancel: $('#editCancel'),
       editSave: $('#editSave'),
+      bulkBar: $('#bulkBar'),
+      bulkCount: $('#bulkCount'),
+      bulkComplete: $('#bulkComplete'),
+      bulkOwner: $('#bulkOwner'),
+      bulkDelete: $('#bulkDelete'),
+      bulkCancel: $('#bulkCancel'),
+      bulkOwnerModal: $('#bulkOwnerModal'),
+      bulkOwnerChips: $('#bulkOwnerChips'),
+      bulkOwnerClose: $('#bulkOwnerClose'),
+      shortcutsModal: $('#shortcutsModal'),
+      shortcutsClose: $('#shortcutsClose'),
+      shortcutsDone: $('#shortcutsDone'),
+      shortcutList: $('#shortcutList'),
       tourModal: $('#tourModal'),
       tourHeading: $('#tourHeading'),
       tourText: $('#tourText'),

@@ -116,7 +116,8 @@
 
       <section class="card add-card">
         <p class="add-as">以 <b id="addAsName"></b> 的身份新增</p>
-        <input class="title-input" id="newTitle" maxlength="80" autocomplete="off" placeholder="记一件小事…">
+        <input class="title-input" id="newTitle" maxlength="80" autocomplete="off" placeholder="记一件小事… 可用 #标签 @归属 明天 18:30">
+        <div class="quick-preview" id="quickPreview" hidden></div>
         <div class="add-toolbar">
           <div class="owner-chips" role="group" aria-label="选择新待办的归属" id="ownerChips"></div>
           <button class="note-toggle" id="noteToggle" type="button" aria-expanded="false">+ 加备注</button>
@@ -138,6 +139,7 @@
             </svg>
             <input id="searchInput" type="search" autocomplete="off" placeholder="标题或备注" aria-label="搜索待办">
           </div>
+          <button class="filter-btn" id="selectBtn" type="button" aria-pressed="false">选择</button>
           <button class="filter-btn" id="filterBtn" type="button">
             筛选<span class="filter-badge" id="filterCount" hidden>0</span>
           </button>
@@ -153,6 +155,16 @@
         <span>清单码 <b id="roomCode"></b></span>
         <button class="link-btn" id="copyCodeBtn" type="button">复制邀请链接</button>
       </footer>
+
+      <div class="bulk-bar" id="bulkBar" hidden role="region" aria-label="批量操作">
+        <span class="bulk-count" id="bulkCount">已选 0 条</span>
+        <div class="bulk-actions">
+          <button class="btn btn-secondary btn-sm" id="bulkComplete" type="button">完成</button>
+          <button class="btn btn-secondary btn-sm" id="bulkOwner" type="button">改归属</button>
+          <button class="btn btn-danger btn-sm" id="bulkDelete" type="button">删除</button>
+          <button class="btn btn-ghost btn-sm" id="bulkCancel" type="button">取消</button>
+        </div>
+      </div>
     </main>
   </div>
 
@@ -171,6 +183,11 @@
       <div class="owner-chips" id="editOwnerChips" role="group" aria-label="修改待办归属"></div>
       <p class="field-label">状态</p>
       <div class="owner-chips" id="editStatusChips" role="group" aria-label="修改待办状态"></div>
+      <label class="field-label" for="editTagInput">标签</label>
+      <input class="text-input" id="editTagInput" maxlength="12" autocomplete="off" placeholder="可选，如 #家务">
+      <p class="field-label">截止日期</p>
+      <div class="due-chips" id="editDueChips" role="group" aria-label="快捷设置截止日期"></div>
+      <input type="datetime-local" class="text-input" id="editDueInput">
       <div class="modal-actions">
         <button class="btn btn-ghost" id="editCancel" type="button">取消</button>
         <button class="btn btn-primary" id="editSave" type="button">保存</button>
@@ -193,8 +210,8 @@
       <label class="filter-switch-row">隐藏已完成（含已放弃）
         <button class="switch" id="hideSwitch" type="button" role="switch" aria-checked="false" aria-label="隐藏已完成"><span></span></button>
       </label>
-      <div id="filterTags" hidden></div>
-      <div id="filterDue" hidden></div>
+      <div id="filterTags"></div>
+      <div id="filterDue"></div>
       <div class="modal-actions">
         <button class="btn btn-ghost" id="filterReset" type="button">重置</button>
         <button class="btn btn-primary" id="filterDone" type="button">完成</button>
@@ -344,6 +361,31 @@
       <div class="modal-actions">
         <button class="btn btn-ghost" id="deleteCancel" type="button">取消</button>
         <button class="btn btn-danger" id="deleteConfirmBtn" type="button" disabled>确认注销</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal" id="bulkOwnerModal" hidden>
+    <div class="modal-backdrop" data-close="bulkowner"></div>
+    <div class="modal-card confirm-card" role="dialog" aria-modal="true" aria-labelledby="bulkOwnerHeading">
+      <div class="modal-head">
+        <h2 class="confirm-title" id="bulkOwnerHeading">改归属为</h2>
+        <button class="modal-close" id="bulkOwnerClose" type="button" aria-label="关闭">×</button>
+      </div>
+      <div class="owner-chips" id="bulkOwnerChips" role="group" aria-label="选择批量归属"></div>
+    </div>
+  </div>
+
+  <div class="modal" id="shortcutsModal" hidden>
+    <div class="modal-backdrop" data-close="shortcuts"></div>
+    <div class="modal-card confirm-card" role="dialog" aria-modal="true" aria-labelledby="shortcutsHeading">
+      <div class="modal-head">
+        <h2 class="confirm-title" id="shortcutsHeading">键盘快捷键</h2>
+        <button class="modal-close" id="shortcutsClose" type="button" aria-label="关闭快捷键">×</button>
+      </div>
+      <ul class="shortcut-list" id="shortcutList"></ul>
+      <div class="modal-actions">
+        <button class="btn btn-primary" id="shortcutsDone" type="button">知道了</button>
       </div>
     </div>
   </div>
