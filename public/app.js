@@ -876,7 +876,10 @@
     if (!samples.length) return;
     try {
       for (const task of samples) {
-        await api(`/api/rooms/${state.code}/tasks/${task.id}`, { method: 'DELETE' });
+        await api(`/api/rooms/${state.code}/tasks/${task.id}`, {
+          method: 'DELETE',
+          body: JSON.stringify({ actor: state.me })
+        });
       }
       toast('已清空示例待办');
       await sync();
@@ -1118,7 +1121,7 @@
   function roomLost(message) {
     const code = state.code;
     const text = message || '清单不存在或已失效';
-    [els.editModal, els.confirmModal, els.settingsModal, els.roomDeleteModal, els.filterModal, els.tourModal, els.reminderModal]
+    [els.editModal, els.confirmModal, els.settingsModal, els.roomDeleteModal, els.filterModal, els.tourModal, els.reminderModal, els.activityModal, els.weeklyModal, els.trashModal]
       .forEach((modal) => {
         if (modal && !modal.hidden) {
           modal.hidden = true;
@@ -1264,6 +1267,7 @@
           note,
           owner,
           createdBy: state.me,
+          actor: state.me,
           tag: parsed.tag,
           dueAt: parsed.dueAt
         })
@@ -1302,7 +1306,7 @@
     try {
       const data = await api(`/api/rooms/${state.code}/tasks/${id}`, {
         method: 'PATCH',
-        body: JSON.stringify(patch)
+        body: JSON.stringify({ ...patch, actor: state.me })
       });
       const index = state.room.tasks.findIndex((item) => item.id === id);
       if (index >= 0) state.room.tasks[index] = data.task;
@@ -1335,14 +1339,20 @@
     renderDashboard();
     renderList();
     try {
-      const data = await api(`/api/rooms/${state.code}/tasks/${id}`, { method: 'DELETE' });
+      const data = await api(`/api/rooms/${state.code}/tasks/${id}`, {
+        method: 'DELETE',
+        body: JSON.stringify({ actor: state.me })
+      });
       state.room.version = data.version;
       state.room.updatedAt = data.updatedAt;
       state.syncAt = new Date();
       updateSyncUI();
       const undo = async () => {
         try {
-          const restored = await api(`/api/rooms/${state.code}/tasks/${id}/restore`, { method: 'POST' });
+          const restored = await api(`/api/rooms/${state.code}/tasks/${id}/restore`, {
+            method: 'POST',
+            body: JSON.stringify({ actor: state.me })
+          });
           const at = Math.min(index, state.room.tasks.length);
           state.room.tasks.splice(at, 0, restored.task);
           state.room.version = restored.version;
@@ -1966,7 +1976,7 @@
     try {
       const data = await api(`/api/rooms/${state.code}`, {
         method: 'PATCH',
-        body: JSON.stringify({ name })
+        body: JSON.stringify({ name, actor: state.me })
       });
       state.room = data.room;
       state.syncAt = new Date();
@@ -2002,7 +2012,7 @@
     try {
       const data = await api(`/api/rooms/${state.code}`, {
         method: 'PATCH',
-        body: JSON.stringify({ names: { a, b } })
+        body: JSON.stringify({ names: { a, b }, actor: state.me })
       });
       state.room = data.room;
       state.syncAt = new Date();
@@ -2032,7 +2042,7 @@
         try {
           const data = await api(`/api/rooms/${state.code}/tasks/clear`, {
             method: 'POST',
-            body: JSON.stringify({ statuses: ['done', 'dropped'] })
+            body: JSON.stringify({ statuses: ['done', 'dropped'], actor: state.me })
           });
           state.room = data.room;
           state.syncAt = new Date();
@@ -2199,7 +2209,7 @@
       for (const update of updates) {
         await api(`/api/rooms/${state.code}/tasks/${update.id}`, {
           method: 'PATCH',
-          body: JSON.stringify({ order: update.order })
+          body: JSON.stringify({ order: update.order, actor: state.me })
         });
       }
     } catch (error) {
@@ -2380,7 +2390,7 @@
     runBulk(
       (task) => api(`/api/rooms/${state.code}/tasks/${task.id}`, {
         method: 'PATCH',
-        body: JSON.stringify({ status: 'done' })
+        body: JSON.stringify({ status: 'done', actor: state.me })
       }),
       '已完成'
     );
@@ -2389,10 +2399,13 @@
   function bulkDelete() {
     askConfirm({
       title: `删除选中的 ${selectedIds.size} 条待办？`,
-      text: '删除后 10 分钟内可在刷新后的清单中联系恢复，此操作仅软删除。',
+      text: '删除后 30 天内可在空间设置的回收站中恢复，此操作仅软删除。',
       okText: '删除',
       onOk: () => runBulk(
-        (task) => api(`/api/rooms/${state.code}/tasks/${task.id}`, { method: 'DELETE' }),
+        (task) => api(`/api/rooms/${state.code}/tasks/${task.id}`, {
+          method: 'DELETE',
+          body: JSON.stringify({ actor: state.me })
+        }),
         '已删除'
       )
     });
@@ -2580,6 +2593,7 @@
             tag: template.tag || '',
             owner,
             createdBy: state.me,
+            actor: state.me,
             dueAt: null
           })
         });
@@ -2943,6 +2957,355 @@
     });
   }
 
+  // ---------- E5：双人动态 / 每周回顾 / 回收站 / 数据导入 ----------
+
+  const WEEKLY_LABELS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+
+  function activityText(event) {
+    const title = event.taskTitle ? `「${event.taskTitle}」` : '';
+    const meta = event.meta || {};
+    switch (event.type) {
+      case 'task_created':
+        return `新建了 ${title}`;
+      case 'task_completed':
+        return `完成了 ${title}`;
+      case 'task_reopened':
+        return `重新打开了 ${title}`;
+      case 'task_updated':
+        return `更新了 ${title}`;
+      case 'task_deleted':
+        return `删除了 ${title}`;
+      case 'task_restored':
+        return `恢复了 ${title}`;
+      case 'tasks_cleared':
+        return `清空了 ${meta.count || 0} 条已完成任务`;
+      case 'tasks_imported':
+        return `导入了 ${meta.added || 0} 条任务`;
+      case 'room_renamed':
+        return `把空间名改为「${meta.to || ''}」`;
+      case 'member_renamed':
+        return '修改了成员名字';
+      default:
+        return '更新了清单';
+    }
+  }
+
+  function timelineItemHtml(event) {
+    const actor = event.actor === 'b' ? 'b' : 'a';
+    const name = personName(actor) || (actor === 'b' ? '成员 B' : '成员 A');
+    const at = new Date(event.at);
+    const time = dayKeyOf(at) === todayKey() ? clockOf(at) : spaceTimeText(at);
+    return `
+      <li class="timeline-item">
+        <span class="person-dot ${actor}" aria-hidden="true"></span>
+        <div class="timeline-item-main">
+          <p class="timeline-line"><b>${esc(name)}</b> ${esc(activityText(event))}</p>
+          <p class="timeline-time">${esc(time)}</p>
+        </div>
+      </li>`;
+  }
+
+  function renderActivity(events) {
+    if (!events.length) {
+      els.activityBody.innerHTML = '<p class="timeline-empty">还没有动态，完成一件事就会出现在这里</p>';
+      return;
+    }
+    const today = todayKey();
+    const yesterdayDate = new Date();
+    yesterdayDate.setDate(yesterdayDate.getDate() - 1);
+    const yesterday = dayKeyOf(yesterdayDate);
+    const buckets = { today: [], yesterday: [], older: [] };
+    for (const event of events) {
+      const key = dayKeyOf(new Date(event.at));
+      if (key === today) buckets.today.push(event);
+      else if (key === yesterday) buckets.yesterday.push(event);
+      else buckets.older.push(event);
+    }
+    const sections = [
+      { label: '今天', list: buckets.today },
+      { label: '昨天', list: buckets.yesterday },
+      { label: '更早', list: buckets.older }
+    ].filter((section) => section.list.length);
+    els.activityBody.innerHTML = sections
+      .map(
+        (section) => `
+        <section class="timeline-group">
+          <h3 class="timeline-group-title">${section.label}<span class="timeline-group-count">${section.list.length}</span></h3>
+          <ul class="timeline-list">${section.list.map(timelineItemHtml).join('')}</ul>
+        </section>`
+      )
+      .join('');
+  }
+
+  async function refreshActivity() {
+    try {
+      const data = await api(`/api/rooms/${state.code}/activity?limit=50`);
+      renderActivity(Array.isArray(data.events) ? data.events : []);
+    } catch (error) {
+      els.activityBody.innerHTML = `<p class="timeline-empty">${esc(error.message)}</p>`;
+    }
+  }
+
+  function openActivity() {
+    if (!state.room) return;
+    els.activityModal.hidden = false;
+    activateModal(els.activityModal, { initialFocus: els.activityClose });
+    els.activityBody.innerHTML = '<p class="timeline-empty">正在加载…</p>';
+    refreshActivity();
+  }
+
+  function closeActivity() {
+    els.activityModal.hidden = true;
+    deactivateModal(els.activityModal);
+  }
+
+  // 本周一 00:00（本地时区）
+  function startOfWeek() {
+    const d = new Date();
+    d.setHours(0, 0, 0, 0);
+    const offset = (d.getDay() + 6) % 7; // 周一为 0
+    d.setDate(d.getDate() - offset);
+    return d;
+  }
+
+  // 全员口径的连续天数：每天至少完成一条（含共同任务）
+  function countStreakAll() {
+    const days = new Set();
+    for (const task of state.room.tasks) {
+      if (task.status !== 'done' || !task.completedAt) continue;
+      days.add(dayKeyOf(task.completedAt));
+    }
+    const cursor = new Date();
+    if (!days.has(dayKeyOf(cursor))) cursor.setDate(cursor.getDate() - 1);
+    let streak = 0;
+    while (days.has(dayKeyOf(cursor))) {
+      streak += 1;
+      cursor.setDate(cursor.getDate() - 1);
+    }
+    return streak;
+  }
+
+  function weeklyStats() {
+    const start = startOfWeek();
+    const startMs = start.getTime();
+    const byOwner = { a: 0, b: 0, shared: 0 };
+    const dayCounts = [0, 0, 0, 0, 0, 0, 0];
+    const tagMap = new Map();
+    let total = 0;
+    for (const task of state.room.tasks) {
+      if (task.status !== 'done' || !task.completedAt) continue;
+      const completedMs = Date.parse(task.completedAt);
+      if (Number.isNaN(completedMs) || completedMs < startMs) continue;
+      total += 1;
+      if (task.owner === 'a') byOwner.a += 1;
+      else if (task.owner === 'b') byOwner.b += 1;
+      else byOwner.shared += 1;
+      const dayIndex = Math.floor((completedMs - startMs) / 86400000);
+      if (dayIndex >= 0 && dayIndex < 7) dayCounts[dayIndex] += 1;
+      const tag = String(task.tag || '').trim();
+      if (tag) tagMap.set(tag, (tagMap.get(tag) || 0) + 1);
+    }
+    const topTags = Array.from(tagMap.entries())
+      .sort((x, y) => y[1] - x[1])
+      .slice(0, 3);
+    return {
+      start,
+      total,
+      byOwner,
+      dayCounts,
+      maxDay: Math.max(1, ...dayCounts),
+      streak: countStreakAll(),
+      topTags
+    };
+  }
+
+  function renderWeekly() {
+    const stats = weeklyStats();
+    const bars = stats.dayCounts
+      .map((count, index) => {
+        const heightPct = count ? Math.max(6, Math.round((count / stats.maxDay) * 100)) : 0;
+        return `
+          <div class="weekly-bar-col">
+            <span class="weekly-bar-value">${count}</span>
+            <div class="weekly-bar-track">
+              <span class="weekly-bar-fill" style="height:${heightPct}%" aria-hidden="true"></span>
+            </div>
+            <span class="weekly-bar-label">${WEEKLY_LABELS[index]}</span>
+          </div>`;
+      })
+      .join('');
+    const tagsHtml = stats.topTags.length
+      ? stats.topTags.map(([tag, count]) => `<span class="weekly-tag">#${esc(tag)} · ${count}</span>`).join('')
+      : '<span class="weekly-tag-empty">本周暂无标签</span>';
+    els.weeklyBody.innerHTML = `
+      <div class="weekly-summary">
+        <div class="weekly-total"><b>${stats.total}</b><span>本周完成</span></div>
+        <div class="weekly-persons">
+          <div><i class="person-dot a" aria-hidden="true"></i>${esc(personName('a'))} <b>${stats.byOwner.a}</b></div>
+          <div><i class="person-dot b" aria-hidden="true"></i>${esc(personName('b'))} <b>${stats.byOwner.b}</b></div>
+          <div><i class="person-dot" aria-hidden="true"></i>共同 <b>${stats.byOwner.shared}</b></div>
+        </div>
+      </div>
+      <p class="field-label">每日完成</p>
+      <div class="weekly-bars" role="img" aria-label="本周每日完成柱状图">${bars}</div>
+      <p class="weekly-streak">连续完成 <b>${stats.streak}</b> 天</p>
+      <p class="field-label">热门标签 Top 3</p>
+      <div class="weekly-tags">${tagsHtml}</div>
+      <p class="weekly-fairness">只记录事实，不计较输赢。</p>`;
+  }
+
+  function buildWeeklyText(stats) {
+    const end = new Date(stats.start);
+    end.setDate(end.getDate() + 6);
+    const range = `${stats.start.getMonth() + 1}月${stats.start.getDate()}日 - ${end.getMonth() + 1}月${end.getDate()}日`;
+    const lines = [
+      `本周小结（${range}）`,
+      `共完成 ${stats.total} 件：${personName('a')} ${stats.byOwner.a} 件、${personName('b')} ${stats.byOwner.b} 件、共同 ${stats.byOwner.shared} 件`,
+      `连续完成 ${stats.streak} 天`
+    ];
+    if (stats.topTags.length) {
+      lines.push(`热门标签：${stats.topTags.map(([tag, count]) => `#${tag}（${count}）`).join(' ')}`);
+    }
+    lines.push('只记录事实，不计较输赢。');
+    return lines.join('\n');
+  }
+
+  function openWeekly() {
+    if (!state.room) return;
+    els.weeklyModal.hidden = false;
+    activateModal(els.weeklyModal, { initialFocus: els.weeklyClose });
+    renderWeekly();
+  }
+
+  function closeWeekly() {
+    els.weeklyModal.hidden = true;
+    deactivateModal(els.weeklyModal);
+  }
+
+  function copyWeekly() {
+    copyText(buildWeeklyText(weeklyStats()));
+  }
+
+  function renderTrash(tasks) {
+    if (!tasks.length) {
+      els.trashBody.innerHTML = '<p class="timeline-empty">回收站是空的</p>';
+      return;
+    }
+    els.trashBody.innerHTML = `<ul class="trash-list">${tasks
+      .map(
+        (task) => `
+      <li class="trash-item" data-id="${esc(task.id)}">
+        <div class="trash-item-main">
+          <p class="trash-item-title">${esc(task.title)}</p>
+          <p class="trash-item-meta">${esc(ownerLabel(task.owner))} · 删除于 ${esc(spaceTimeText(task.deletedAt))}</p>
+        </div>
+        <button class="btn btn-secondary btn-sm" type="button" data-trash-restore="${esc(task.id)}">恢复</button>
+      </li>`
+      )
+      .join('')}</ul>`;
+  }
+
+  async function refreshTrash() {
+    try {
+      const data = await api(`/api/rooms/${state.code}/trash`);
+      renderTrash(Array.isArray(data.tasks) ? data.tasks : []);
+    } catch (error) {
+      els.trashBody.innerHTML = `<p class="timeline-empty">${esc(error.message)}</p>`;
+    }
+  }
+
+  function openTrash() {
+    if (!state.room) return;
+    els.trashModal.hidden = false;
+    activateModal(els.trashModal, { initialFocus: els.trashClose });
+    els.trashBody.innerHTML = '<p class="timeline-empty">正在加载…</p>';
+    refreshTrash();
+  }
+
+  function closeTrash() {
+    els.trashModal.hidden = true;
+    deactivateModal(els.trashModal);
+  }
+
+  async function restoreTrash(id) {
+    try {
+      await api(`/api/rooms/${state.code}/tasks/${id}/restore`, {
+        method: 'POST',
+        body: JSON.stringify({ actor: state.me })
+      });
+      toast('已恢复');
+      await sync();
+      refreshTrash();
+      refreshActivity();
+    } catch (error) {
+      toast(error.message);
+    }
+  }
+
+  function pickImportFile() {
+    if (!state.code) return;
+    els.importFile.value = '';
+    els.importFile.click();
+  }
+
+  // 兼容 {tasks:[...]}、导出文件 {room:{tasks}}、直接数组
+  function extractImportTasks(parsed) {
+    if (Array.isArray(parsed)) return parsed;
+    if (parsed && Array.isArray(parsed.tasks)) return parsed.tasks;
+    if (parsed && parsed.room && Array.isArray(parsed.room.tasks)) return parsed.room.tasks;
+    return [];
+  }
+
+  function onImportFileChange(event) {
+    const file = event.target.files && event.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      let parsed;
+      try {
+        parsed = JSON.parse(String(reader.result));
+      } catch {
+        toast('文件不是有效的 JSON');
+        return;
+      }
+      const tasks = extractImportTasks(parsed);
+      if (!tasks.length) {
+        toast('没有在文件里识别到任务');
+        return;
+      }
+      const existing = new Set(state.room.tasks.map((task) => `${task.title}__${task.createdAt}`));
+      const duplicated = tasks.filter(
+        (task) => task && existing.has(`${String(task.title || '').trim()}__${task.createdAt}`)
+      ).length;
+      askConfirm({
+        title: '导入数据？',
+        text: `识别到 ${tasks.length} 条任务${
+          duplicated ? `，其中 ${duplicated} 条可能与现有清单重复` : ''
+        }。导入只追加，不会覆盖现有任务。`,
+        okText: '导入',
+        onOk: () => confirmImport(tasks)
+      });
+    };
+    reader.onerror = () => toast('读取文件失败');
+    reader.readAsText(file);
+  }
+
+  async function confirmImport(tasks) {
+    try {
+      const data = await api(`/api/rooms/${state.code}/tasks/import`, {
+        method: 'POST',
+        body: JSON.stringify({ tasks, actor: state.me })
+      });
+      toast(`已导入 ${data.added} 条，跳过 ${data.skipped} 条`);
+      state.room = data.room;
+      state.syncAt = new Date();
+      upsertSpace(data.room);
+      renderMain();
+    } catch (error) {
+      toast(error.message);
+    }
+  }
+
   // ---------- 事件 ----------
 
   function bindEvents() {
@@ -3274,12 +3637,12 @@
       });
       lsSet(key, JSON.stringify(map));
       refreshReminders();
+      closeReminder();
       toast('已全部标记为已读，明天 09:00 再提醒');
     });
     els.reminderModal.addEventListener('click', (event) => {
       if (event.target.dataset.close === 'reminder') closeReminder();
     });
-    els.reminderReadAll.addEventListener('click', closeReminder);
     els.reminderGroups.addEventListener('click', (event) => {
       const button = event.target.closest('[data-reminder-action]');
       if (!button) return;
@@ -3314,7 +3677,7 @@
       runBulk(
         (task) => api(`/api/rooms/${state.code}/tasks/${task.id}`, {
           method: 'PATCH',
-          body: JSON.stringify({ owner })
+          body: JSON.stringify({ owner, actor: state.me })
         }),
         '已改归属'
       );
@@ -3480,6 +3843,26 @@
     els.copySettingsCodeBtn.addEventListener('click', () => copyText(state.code));
     els.exportBtn.addEventListener('click', exportRoom);
     els.clearDoneBtn.addEventListener('click', clearDoneTasks);
+    els.importBtn.addEventListener('click', pickImportFile);
+    els.importFile.addEventListener('change', onImportFileChange);
+    els.activityBtn.addEventListener('click', openActivity);
+    els.activityClose.addEventListener('click', closeActivity);
+    els.activityModal.addEventListener('click', (event) => {
+      if (event.target.dataset.close === 'activity') closeActivity();
+    });
+    els.weeklyBtn.addEventListener('click', openWeekly);
+    els.weeklyClose.addEventListener('click', closeWeekly);
+    els.weeklyModal.addEventListener('click', (event) => {
+      if (event.target.dataset.close === 'weekly') closeWeekly();
+    });
+    els.weeklyCopy.addEventListener('click', copyWeekly);
+    els.trashBtn.addEventListener('click', openTrash);
+    els.trashClose.addEventListener('click', closeTrash);
+    els.trashModal.addEventListener('click', (event) => {
+      if (event.target.dataset.close === 'trash') closeTrash();
+      const restoreBtn = event.target.closest('[data-trash-restore]');
+      if (restoreBtn) restoreTrash(restoreBtn.dataset.trashRestore);
+    });
     els.leaveBtn.addEventListener('click', leaveRoom);
     els.deleteRoomBtn.addEventListener('click', openRoomDelete);
     els.roomDeleteClose.addEventListener('click', closeRoomDelete);
@@ -3575,6 +3958,9 @@
           return;
         }
         const top = modalStack[modalStack.length - 1];
+        if (top === els.activityModal) { closeActivity(); return; }
+        if (top === els.weeklyModal) { closeWeekly(); return; }
+        if (top === els.trashModal) { closeTrash(); return; }
         if (top === els.roomDeleteModal) { closeRoomDelete(); return; }
         if (top === els.confirmModal) { closeConfirm(); return; }
         if (top === els.bulkOwnerModal) { closeBulkOwner(); return; }
@@ -3795,7 +4181,22 @@
       quietEnd: $('#quietEnd'),
       testNotifyBtn: $('#testNotifyBtn'),
       installBtn: $('#installBtn'),
-      iosInstallHint: $('#iosInstallHint')
+      iosInstallHint: $('#iosInstallHint'),
+      activityBtn: $('#activityBtn'),
+      activityModal: $('#activityModal'),
+      activityClose: $('#activityClose'),
+      activityBody: $('#activityBody'),
+      weeklyBtn: $('#weeklyBtn'),
+      weeklyModal: $('#weeklyModal'),
+      weeklyClose: $('#weeklyClose'),
+      weeklyBody: $('#weeklyBody'),
+      weeklyCopy: $('#weeklyCopy'),
+      trashBtn: $('#trashBtn'),
+      trashModal: $('#trashModal'),
+      trashClose: $('#trashClose'),
+      trashBody: $('#trashBody'),
+      importBtn: $('#importBtn'),
+      importFile: $('#importFile')
     };
   }
 

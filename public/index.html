@@ -349,6 +349,16 @@
       </details>
 
       <details class="settings-section" open>
+        <summary class="settings-summary"><span class="settings-subhead">动态与回顾</span></summary>
+        <div class="settings-body">
+          <button class="btn btn-secondary settings-block-btn" id="activityBtn" type="button">动态</button>
+          <button class="btn btn-secondary settings-block-btn" id="weeklyBtn" type="button">本周回顾</button>
+          <button class="btn btn-secondary settings-block-btn" id="trashBtn" type="button">回收站</button>
+          <p class="settings-hint">看看对方做了什么、这周过得怎么样，误删也能找回。</p>
+        </div>
+      </details>
+
+      <details class="settings-section" open>
         <summary class="settings-summary"><span class="settings-subhead">显示</span></summary>
         <div class="settings-body">
           <label class="field-label" id="fontScaleLabel">字号</label>
@@ -407,9 +417,11 @@
         <div class="settings-body">
           <div class="settings-actions-row">
             <button class="btn btn-secondary" id="exportBtn" type="button">导出数据</button>
+            <button class="btn btn-secondary" id="importBtn" type="button">导入数据</button>
             <button class="btn btn-ghost" id="clearDoneBtn" type="button">清空已完成 / 已放弃</button>
           </div>
-          <p class="settings-hint">每天自动备份，保留 7 天。</p>
+          <input type="file" id="importFile" accept="application/json,.json" hidden>
+          <p class="settings-hint">导入只追加任务，不会覆盖现有清单；每天自动备份，保留 7 天。</p>
         </div>
       </details>
 
@@ -480,6 +492,47 @@
       <div class="template-actions">
         <button class="btn btn-secondary" id="templateSaveCurrent" type="button">把当前清单保存为模板</button>
         <button class="btn btn-primary" id="templateConfirm" type="button" disabled>添加这组任务</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal" id="activityModal" hidden>
+    <div class="modal-backdrop" data-close="activity"></div>
+    <div class="modal-card timeline-card" role="dialog" aria-modal="true" aria-labelledby="activityHeading">
+      <div class="modal-head">
+        <h2 id="activityHeading">动态</h2>
+        <button class="modal-close" id="activityClose" type="button" aria-label="关闭动态">×</button>
+      </div>
+      <div class="timeline-body" id="activityBody">
+        <p class="timeline-empty">正在加载…</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal" id="weeklyModal" hidden>
+    <div class="modal-backdrop" data-close="weekly"></div>
+    <div class="modal-card weekly-card" role="dialog" aria-modal="true" aria-labelledby="weeklyHeading">
+      <div class="modal-head">
+        <h2 id="weeklyHeading">本周回顾</h2>
+        <button class="modal-close" id="weeklyClose" type="button" aria-label="关闭本周回顾">×</button>
+      </div>
+      <div class="weekly-body" id="weeklyBody"></div>
+      <div class="modal-actions">
+        <button class="btn btn-secondary" id="weeklyCopy" type="button">复制本周小结</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal" id="trashModal" hidden>
+    <div class="modal-backdrop" data-close="trash"></div>
+    <div class="modal-card trash-card" role="dialog" aria-modal="true" aria-labelledby="trashHeading">
+      <div class="modal-head">
+        <h2 id="trashHeading">回收站</h2>
+        <button class="modal-close" id="trashClose" type="button" aria-label="关闭回收站">×</button>
+      </div>
+      <p class="settings-hint">任务删除后保留 30 天，之后自动清理。</p>
+      <div class="trash-body" id="trashBody">
+        <p class="timeline-empty">正在加载…</p>
       </div>
     </div>
   </div>

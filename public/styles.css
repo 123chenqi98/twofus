@@ -2792,3 +2792,316 @@ body.bulk-open .app {
     width: 124px;
   }
 }
+
+/* ---------- E5：双人动态 / 每周回顾 / 回收站 / 导入 ---------- */
+
+.timeline-card,
+.trash-card {
+  width: min(460px, 100%);
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 32px);
+  overflow: hidden;
+}
+
+.weekly-card {
+  width: min(460px, 100%);
+}
+
+.timeline-body,
+.trash-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 10px 0 4px;
+  overflow-y: auto;
+}
+
+.timeline-empty {
+  margin: 26px 0;
+  text-align: center;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.timeline-group + .timeline-group {
+  margin-top: 16px;
+}
+
+.timeline-group-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.timeline-group-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--muted-bg);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.timeline-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.timeline-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 0;
+  border-top: 1px solid var(--border);
+}
+
+.timeline-item:first-child {
+  border-top: 0;
+}
+
+.timeline-item .person-dot {
+  margin-top: 7px;
+}
+
+.timeline-item-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.timeline-line {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--fg);
+  word-break: break-word;
+}
+
+.timeline-line b {
+  font-weight: 600;
+}
+
+.timeline-time {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* 每周回顾 */
+
+.weekly-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--muted-bg);
+}
+
+.weekly-total {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+
+.weekly-total b {
+  font-size: 26px;
+  line-height: 1.1;
+  color: var(--primary);
+}
+
+.weekly-total span {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.weekly-persons {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--fg);
+}
+
+.weekly-persons div {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.weekly-persons b {
+  margin-left: 2px;
+}
+
+.weekly-persons .person-dot {
+  background: var(--owner-shared);
+}
+
+.weekly-persons .person-dot.a {
+  background: var(--owner-a);
+}
+
+.weekly-persons .person-dot.b {
+  background: var(--owner-b);
+}
+
+.weekly-bars {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.weekly-bar-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.weekly-bar-value {
+  font-size: 11px;
+  color: var(--muted);
+  min-height: 14px;
+}
+
+.weekly-bar-track {
+  width: 100%;
+  max-width: 34px;
+  height: 96px;
+  display: flex;
+  align-items: flex-end;
+  border-radius: 6px;
+  background: var(--muted-bg);
+  overflow: hidden;
+}
+
+.weekly-bar-fill {
+  display: block;
+  width: 100%;
+  border-radius: 6px 6px 0 0;
+  background: var(--primary);
+  transition: height 0.3s ease;
+}
+
+.weekly-bar-label {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.weekly-streak {
+  margin: 14px 0 0;
+  font-size: 13px;
+  color: var(--fg);
+}
+
+.weekly-streak b {
+  color: var(--primary);
+  font-size: 16px;
+}
+
+.weekly-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.weekly-tag,
+.weekly-tag-empty {
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--fg);
+  font-size: 12px;
+}
+
+.weekly-tag-empty {
+  background: var(--muted-bg);
+  color: var(--muted);
+}
+
+.weekly-fairness {
+  margin: 16px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--muted);
+  text-align: center;
+}
+
+/* 回收站 */
+
+.trash-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.trash-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #fff;
+}
+
+.trash-item-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.trash-item-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--fg);
+  word-break: break-word;
+}
+
+.trash-item-meta {
+  margin: 5px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.trash-item .btn {
+  flex: 0 0 auto;
+}
+
+@media (max-width: 400px) {
+  .weekly-bar-track {
+    height: 80px;
+  }
+
+  .weekly-bars {
+    gap: 4px;
+  }
+
+  .trash-item {
+    padding: 10px;
+  }
+}

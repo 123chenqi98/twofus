@@ -20,13 +20,15 @@ const OWNERS = new Set(['a', 'b', 'shared']);
 const STATUSES = new Set(['todo', 'doing', 'done', 'dropped']);
 const MAX_BODY = 64 * 1024;
 const MAX_ROOMS = 5000;
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 const MAX_TAG = 12; // 标签最长字符
 const MAX_ORDER = 100000; // 手动排序值上限
 const MAX_TASKS = 1000; // 单空间有效任务上限
+const MAX_IMPORT = 200; // 单次批量导入上限
+const MAX_EVENTS = 200; // 单空间动态保留上限
+const MAX_TRASH = 200; // 回收站单次返回上限
 const MAX_ROOM_NAME = 20; // 空间名最大长度
-const TRASH_RETENTION_MS = 30 * 24 * 60 * 60 * 1000; // 软删除保留 30 天
-const UNDO_RESTORE_MS = 10 * 60 * 1000; // 任务删除后 10 分钟内可撤销
+const TRASH_RETENTION_MS = 30 * 24 * 60 * 60 * 1000; // 软删除保留 30 天（任务与空间共用）
 const SNAPSHOT_KEEP = 7; // 每日快照保留天数
 const WRITE_WINDOW_MS = 10 * 60 * 1000;
 const WRITE_LIMIT = 120; // 每 IP 10 分钟写操作上限
@@ -118,6 +120,35 @@ function touchRoom(room) {
   room.updatedAt = nowIso();
 }
 
+// 写接口的操作者：只接受 'a'/'b'，缺省或非法一律 'a'
+function actorOf(body) {
+  return body && body.actor === 'b' ? 'b' : 'a';
+}
+
+// 合法 ISO 字符串转标准 ISO；非法返回 null
+function isoOrNull(value) {
+  if (typeof value !== 'string') return null;
+  const time = Date.parse(value);
+  if (Number.isNaN(time)) return null;
+  return new Date(time).toISOString();
+}
+
+// 记录一条双人动态：新增在前，超出 MAX_EVENTS 裁剪最旧
+function addEvent(room, event) {
+  const { type, actor, taskId = null, taskTitle = '', meta = {} } = event || {};
+  room.events = Array.isArray(room.events) ? room.events : [];
+  room.events.unshift({
+    id: newId(),
+    type,
+    actor: actor === 'b' ? 'b' : 'a',
+    taskId,
+    taskTitle,
+    at: nowIso(),
+    meta: meta && typeof meta === 'object' ? meta : {}
+  });
+  if (room.events.length > MAX_EVENTS) room.events.length = MAX_EVENTS;
+}
+
 function migrateStore(parsed) {
   let changed = false;
   if (parsed.schemaVersion !== SCHEMA_VERSION) {
@@ -144,6 +175,11 @@ function migrateStore(parsed) {
     }
     if (room.ownerTokenHash === undefined) {
       room.ownerTokenHash = null;
+      changed = true;
+    }
+    // schema v4：双人动态时间线
+    if (!Array.isArray(room.events)) {
+      room.events = [];
       changed = true;
     }
     if (!Array.isArray(room.tasks)) {
@@ -348,6 +384,7 @@ function createRoom(nameA, nameB, withSamples) {
     name: cleanText(`${nameA} & ${nameB}`, MAX_ROOM_NAME),
     names: { a: nameA, b: nameB },
     tasks: withSamples === true ? seedTasks() : [],
+    events: [],
     version: 1,
     createdAt: now,
     updatedAt: now,
@@ -586,6 +623,42 @@ async function handleApi(req, res, pathname) {
     return;
   }
 
+  // 双人动态时间线：只读、不进 publicRoom、不参与版本轮询
+  if (req.method === 'GET' && parts.length === 4 && parts[3] === 'activity') {
+    const url = new URL(req.url, 'http://localhost');
+    let limit = Number.parseInt(url.searchParams.get('limit'), 10);
+    if (!Number.isFinite(limit)) limit = 50;
+    limit = Math.min(100, Math.max(1, limit));
+    const events = Array.isArray(room.events) ? room.events : [];
+    json(res, 200, { events: events.slice(0, limit) });
+    return;
+  }
+
+  // 回收站：仅返回 30 天内软删除任务，按删除时间倒序，最多 MAX_TRASH 条
+  if (req.method === 'GET' && parts.length === 4 && parts[3] === 'trash') {
+    const now = Date.now();
+    const tasks = room.tasks
+      .filter(
+        (task) =>
+          task.deletedAt &&
+          now - Date.parse(task.deletedAt) <= TRASH_RETENTION_MS
+      )
+      .sort((a, b) => Date.parse(b.deletedAt) - Date.parse(a.deletedAt))
+      .slice(0, MAX_TRASH)
+      .map((task) => ({
+        id: task.id,
+        title: task.title,
+        note: task.note,
+        owner: task.owner,
+        tag: task.tag,
+        dueAt: task.dueAt,
+        deletedAt: task.deletedAt,
+        createdAt: task.createdAt
+      }));
+    json(res, 200, { tasks });
+    return;
+  }
+
   if (req.method !== 'GET' && !allowWrite(clientIp(req))) {
     fail(res, 429, '操作太频繁了，请稍后再试');
     return;
@@ -597,12 +670,18 @@ async function handleApi(req, res, pathname) {
       fail(res, 400, '没有要修改的内容');
       return;
     }
+    const actor = actorOf(body);
+    const prevName = room.name;
+    const prevNames = { ...room.names };
+    let nameChanged = false;
+    let namesChanged = false;
     if (body.name !== undefined) {
       const name = cleanText(body.name, MAX_ROOM_NAME);
       if (!name) {
         fail(res, 400, '空间名称不能为空');
         return;
       }
+      nameChanged = name !== room.name;
       room.name = name;
     }
     if (body.names !== undefined) {
@@ -620,7 +699,14 @@ async function handleApi(req, res, pathname) {
         fail(res, 400, '两个人的名字要不一样');
         return;
       }
+      namesChanged = a !== room.names.a || b !== room.names.b;
       room.names = { a, b };
+    }
+    if (nameChanged) {
+      addEvent(room, { type: 'room_renamed', actor, meta: { from: prevName, to: room.name } });
+    }
+    if (namesChanged) {
+      addEvent(room, { type: 'member_renamed', actor, meta: { from: prevNames, to: { ...room.names } } });
     }
     touchRoom(room);
     scheduleSave();
@@ -663,6 +749,7 @@ async function handleApi(req, res, pathname) {
       return;
     }
     const allowed = new Set(statuses);
+    const actor = actorOf(body);
     const now = nowIso();
     let removed = 0;
     for (const task of room.tasks) {
@@ -672,6 +759,7 @@ async function handleApi(req, res, pathname) {
       }
     }
     if (removed) {
+      addEvent(room, { type: 'tasks_cleared', actor, meta: { count: removed } });
       touchRoom(room);
       scheduleSave();
     }
@@ -727,9 +815,101 @@ async function handleApi(req, res, pathname) {
       dueAt: due.dueAt
     };
     room.tasks.push(task);
+    addEvent(room, {
+      type: 'task_created',
+      actor: actorOf(body),
+      taskId: task.id,
+      taskTitle: task.title
+    });
     touchRoom(room);
     scheduleSave();
     json(res, 201, { task, version: room.version, updatedAt: room.updatedAt });
+    return;
+  }
+
+  // 批量导入：只追加，不覆盖空间元数据；逐条校验，非法跳过
+  if (
+    req.method === 'POST' &&
+    parts.length === 5 &&
+    parts[3] === 'tasks' &&
+    parts[4] === 'import'
+  ) {
+    const body = await readBody(req);
+    const list = body.tasks;
+    if (!Array.isArray(list)) {
+      fail(res, 400, '导入内容格式不正确');
+      return;
+    }
+    if (list.length > MAX_IMPORT) {
+      fail(res, 400, `单次最多导入 ${MAX_IMPORT} 条`);
+      return;
+    }
+    const actor = actorOf(body);
+    const activeCount = room.tasks.filter((task) => !task.deletedAt).length;
+    if (activeCount >= MAX_TASKS) {
+      fail(res, 409, '这个空间的待办太多了，先清理一些吧');
+      return;
+    }
+    // 第一遍：纯校验，不改动 room，保证超上限时不落任何半条数据
+    const valid = [];
+    let skipped = 0;
+    for (const item of list) {
+      if (!item || typeof item !== 'object') {
+        skipped += 1;
+        continue;
+      }
+      const title = cleanText(item.title, 80);
+      if (!title) {
+        skipped += 1;
+        continue;
+      }
+      if (valid.length + activeCount >= MAX_TASKS) {
+        fail(res, 409, `空间有效任务已达上限 ${MAX_TASKS} 条，无法继续导入`);
+        return;
+      }
+      const note = cleanText(item.note, 200);
+      const owner = isValidOwner(item.owner) ? item.owner : 'a';
+      const status = isValidStatus(item.status) ? item.status : 'todo';
+      const tag = cleanText(item.tag, MAX_TAG);
+      const dueParsed = parseDueAt(item.dueAt);
+      const dueAt = dueParsed.ok ? dueParsed.dueAt : null;
+      const now = nowIso();
+      const createdAt = isoOrNull(item.createdAt) || now;
+      let completedAt = null;
+      if (status === 'done') completedAt = isoOrNull(item.completedAt) || now;
+      const droppedAt = status === 'dropped' ? isoOrNull(item.droppedAt) || now : null;
+      valid.push({
+        title, note, owner, status, tag, dueAt, createdAt, completedAt, droppedAt
+      });
+    }
+    const added = valid.length;
+    if (added) {
+      let order = nextOrder(room);
+      const now = nowIso();
+      for (const item of valid) {
+        room.tasks.push({
+          id: newId(),
+          title: item.title,
+          note: item.note,
+          owner: item.owner,
+          status: item.status,
+          createdBy: actor,
+          createdAt: item.createdAt,
+          updatedAt: now,
+          completedAt: item.completedAt,
+          droppedAt: item.droppedAt,
+          deletedAt: null,
+          tag: item.tag,
+          order,
+          dueAt: item.dueAt
+        });
+        order += 1;
+      }
+      addEvent(room, { type: 'tasks_imported', actor, meta: { added, skipped } });
+      touchRoom(room);
+      scheduleSave();
+    }
+    json(res, 200, { added, skipped, room: publicRoom(room) });
     return;
   }
 
@@ -739,6 +919,7 @@ async function handleApi(req, res, pathname) {
     parts[3] === 'tasks' &&
     parts[5] === 'restore'
   ) {
+    const body = await readBody(req);
     const task = findTask(room, parts[4]);
     if (!task) {
       fail(res, 404, '这条待办已经不在了');
@@ -748,12 +929,18 @@ async function handleApi(req, res, pathname) {
       fail(res, 409, '这条待办没有被删除');
       return;
     }
-    if (Date.now() - Date.parse(task.deletedAt) > UNDO_RESTORE_MS) {
-      fail(res, 410, '撤销时间已过');
+    if (Date.now() - Date.parse(task.deletedAt) > TRASH_RETENTION_MS) {
+      fail(res, 410, '已超过 30 天，无法恢复');
       return;
     }
     task.deletedAt = null;
     task.updatedAt = nowIso();
+    addEvent(room, {
+      type: 'task_restored',
+      actor: actorOf(body),
+      taskId: task.id,
+      taskTitle: task.title
+    });
     touchRoom(room);
     scheduleSave();
     json(res, 200, { task, version: room.version, updatedAt: room.updatedAt });
@@ -768,10 +955,49 @@ async function handleApi(req, res, pathname) {
     }
     if (req.method === 'PATCH') {
       const body = await readBody(req);
+      const before = {
+        status: task.status,
+        title: task.title,
+        note: task.note,
+        owner: task.owner,
+        tag: task.tag,
+        dueAt: task.dueAt
+      };
       const error = applyTaskPatch(task, body);
       if (error) {
         fail(res, 400, error);
         return;
+      }
+      const becameDone = before.status !== 'done' && task.status === 'done';
+      const reopened =
+        (before.status === 'done' || before.status === 'dropped') &&
+        (task.status === 'todo' || task.status === 'doing');
+      const contentChanged = ['title', 'note', 'owner', 'tag', 'dueAt'].some(
+        (key) => before[key] !== task[key]
+      );
+      const statusChanged = before.status !== task.status;
+      if (becameDone) {
+        addEvent(room, {
+          type: 'task_completed',
+          actor: actorOf(body),
+          taskId: task.id,
+          taskTitle: task.title
+        });
+      } else if (reopened) {
+        addEvent(room, {
+          type: 'task_reopened',
+          actor: actorOf(body),
+          taskId: task.id,
+          taskTitle: task.title
+        });
+      } else if (contentChanged || statusChanged) {
+        // 内容字段变化，或进行中/放弃等其它状态变化，统一记为更新；状态变化不与完成/重开重复记
+        addEvent(room, {
+          type: 'task_updated',
+          actor: actorOf(body),
+          taskId: task.id,
+          taskTitle: task.title
+        });
       }
       touchRoom(room);
       scheduleSave();
@@ -779,7 +1005,15 @@ async function handleApi(req, res, pathname) {
       return;
     }
     if (req.method === 'DELETE') {
+      const body = await readBody(req).catch(() => ({}));
+      const deletedTitle = task.title;
       task.deletedAt = nowIso();
+      addEvent(room, {
+        type: 'task_deleted',
+        actor: actorOf(body),
+        taskId: task.id,
+        taskTitle: deletedTitle
+      });
       touchRoom(room);
       scheduleSave();
       json(res, 200, { ok: true, version: room.version, updatedAt: room.updatedAt });
