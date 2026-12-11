@@ -6,9 +6,25 @@
 
   const STORAGE_LAST = 'twotodo.lastRoom';
   const STORAGE_SPACES = 'twotodo.spaces';
+  const STORAGE_FONT = 'twotodo.fontScale';
   const MAX_SPACES = 20;
   const meKey = (code) => `twotodo.me.${code}`;
   const ownerKey = (code) => `twotodo.owner.${code}`;
+  const onboardedKey = (code) => `twotodo.onboarded.${code}`;
+  const TOUR_STEPS = [
+    {
+      title: '先记一件小事',
+      text: '在顶部输入框写下要做的事，可以选择归属（你、对方或共同），还能加一句备注。'
+    },
+    {
+      title: '你们是两个人',
+      text: '顶栏可以随时切换当前身份；新增待办时，也能直接选择这条事记在谁名下。'
+    },
+    {
+      title: '把对方拉进来',
+      text: '打开「空间设置」里的邀请分组，把邀请链接发给对方。链接就是钥匙，请只发给信任的人。'
+    }
+  ];
   const WEEK = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
   const STATUS_LABEL = { todo: '待办', doing: '进行中', done: '已完成', dropped: '已放弃' };
   const STATUS_RANK = { todo: 0, doing: 1, done: 2, dropped: 3 };
@@ -363,7 +379,6 @@
     if (!state.room || !state.me) return;
     document.title = `${state.room.names.a} & ${state.room.names.b} · Twofus`;
     els.spaceName.textContent = state.room.name || `${state.room.names.a} & ${state.room.names.b}`;
-    els.usingName.textContent = personName(state.me);
     els.addAsName.textContent = personName(state.me);
     els.roomCode.textContent = state.code;
     renderIdentitySwitch();
@@ -373,6 +388,8 @@
     renderStatusFilters();
     renderOwnerFilters();
     renderList();
+    renderFilterState();
+    maybeShowTour();
   }
 
   function renderIdentitySwitch() {
@@ -397,7 +414,7 @@
     const pendingCount = tasks.filter((task) => task.status === 'todo' || task.status === 'doing').length;
     els.todayDate.textContent = todayText();
     els.todayDone.textContent = String(todayDone);
-    els.dashMeta.textContent = `今日新增 ${todayCreated} 件 · 当前待办 ${pendingCount} 件`;
+    els.dashMeta.textContent = `今日新增 ${todayCreated} 件 · 待办 ${pendingCount} 件`;
     const percent = todayCreated ? Math.round((todayCreatedDone / todayCreated) * 100) : 0;
     els.progressFill.style.width = `${percent}%`;
     els.progressBar.setAttribute('aria-valuenow', String(percent));
@@ -423,10 +440,7 @@
               <i class="person-dot ${key}"></i>
               <span>${esc(personName(key))}</span>
             </div>
-            <div class="person-count">
-              <b>${personDoneToday}</b><em>今日完成</em>
-            </div>
-            <p class="person-pending">待办 ${personPending} 件</p>
+            <p class="person-line">完成 ${personDoneToday} · 待办 ${personPending}</p>
             <button class="streak" type="button" data-streak="${key}" aria-label="连续天数怎么算">
               连续 ${streak} 天
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
@@ -482,6 +496,65 @@
     els.ownerFilters.innerHTML = options
       .map(([key, label]) => `<button class="filter-chip" type="button" data-owner-filter="${key}" aria-pressed="${state.owner === key}">${esc(label)}</button>`)
       .join('');
+  }
+
+  // ---------- 筛选弹窗 ----------
+
+  function activeFilterChips() {
+    const chips = [];
+    if (state.status !== 'all') chips.push({ key: 'status', label: STATUS_LABEL[state.status] || '状态' });
+    if (state.owner !== 'all') chips.push({ key: 'owner', label: ownerLabel(state.owner) });
+    if (state.hideDone) chips.push({ key: 'hide', label: '隐藏已完成' });
+    return chips;
+  }
+
+  function renderFilterState() {
+    const chips = activeFilterChips();
+    els.filterCount.textContent = String(chips.length);
+    els.filterCount.hidden = !chips.length;
+    els.filterBtn.classList.toggle('is-active', chips.length > 0);
+    els.hideSwitch.setAttribute('aria-checked', String(state.hideDone));
+    if (!chips.length) {
+      els.activeFilters.hidden = true;
+      els.activeFilters.innerHTML = '';
+      return;
+    }
+    els.activeFilters.hidden = false;
+    els.activeFilters.innerHTML =
+      chips
+        .map(
+          (chip) => `
+        <span class="active-chip">${esc(chip.label)}<button type="button" data-filter-clear="${chip.key}" aria-label="清除${esc(chip.label)}">×</button></span>`
+        )
+        .join('') +
+      '<button class="link-btn active-clear" type="button" data-filter-clear="all">清除</button>';
+  }
+
+  function openFilter() {
+    renderStatusFilters();
+    renderOwnerFilters();
+    renderFilterState();
+    els.filterModal.hidden = false;
+    activateModal(els.filterModal, { initialFocus: els.filterClose });
+  }
+
+  function closeFilter() {
+    els.filterModal.hidden = true;
+    deactivateModal(els.filterModal);
+  }
+
+  function resetFilters() {
+    state.status = 'all';
+    state.owner = 'all';
+    state.hideDone = false;
+    renderStatusFilters();
+    renderOwnerFilters();
+    renderFilterState();
+    renderList();
+  }
+
+  function clearFilters() {
+    resetFilters();
   }
 
   function filteredTasks() {
@@ -546,7 +619,6 @@
     renderSampleBanner();
     const all = filteredTasks();
     const hiddenCount = all.filter((task) => task.status === 'done' || task.status === 'dropped').length;
-    els.hideCount.textContent = String(hiddenCount);
     els.hideSwitch.setAttribute('aria-checked', String(state.hideDone));
 
     let list = all;
@@ -590,19 +662,31 @@
   }
 
   function emptyHtml(hiddenCount) {
-    if (hiddenCount && state.hideDone) {
-      return '<div class="empty"><b>已隐藏所有完成项</b>关掉「隐藏已完成」就能看到它们。</div>';
+    const isFiltering =
+      state.hideDone || Boolean(state.search.trim()) || state.status !== 'all' || state.owner !== 'all';
+    if (isFiltering) {
+      const title = hiddenCount && state.hideDone ? '已隐藏所有完成项' : '没有符合条件的待办';
+      const desc =
+        hiddenCount && state.hideDone
+          ? '关掉「隐藏已完成」或清除筛选，就能看到它们。'
+          : '换个关键词或筛选试试。';
+      return `<div class="empty"><b>${title}</b>${desc}
+        <div class="empty-actions"><button class="btn btn-secondary btn-sm" type="button" data-empty="clear">清除筛选</button></div></div>`;
     }
-    if (state.search.trim() || state.status !== 'all' || state.owner !== 'all') {
-      return '<div class="empty"><b>没有符合条件的待办</b>换个关键词或筛选试试。</div>';
-    }
+    let title = '还没有待办';
+    let desc = '记下第一件小事，或者把对方拉进来一起用。';
     if (state.view === 'today') {
-      return '<div class="empty"><b>今天还没有要做的</b>在上面记一件小事，或者去「全部」看看。</div>';
+      title = '今天还没有要做的';
+      desc = '在上面记一件小事，或者去「全部」看看。';
+    } else if (state.view === 'pending') {
+      title = '没有待办的清单';
+      desc = '都完成了，或者去「全部」看看。';
     }
-    if (state.view === 'pending') {
-      return '<div class="empty"><b>没有待办的清单</b>都完成了，或者去「全部」看看。</div>';
-    }
-    return '<div class="empty"><b>还没有待办</b>记下第一件小事吧。</div>';
+    return `<div class="empty"><b>${title}</b>${desc}
+      <div class="empty-actions">
+        <button class="btn btn-primary btn-sm" type="button" data-empty="add">添加第一件事</button>
+        <button class="btn btn-secondary btn-sm" type="button" data-empty="invite">邀请对方</button>
+      </div></div>`;
   }
 
   function taskHtml(task) {
@@ -721,7 +805,7 @@
   function roomLost(message) {
     const code = state.code;
     const text = message || '清单不存在或已失效';
-    [els.editModal, els.inviteModal, els.confirmModal, els.settingsModal, els.roomDeleteModal]
+    [els.editModal, els.confirmModal, els.settingsModal, els.roomDeleteModal, els.filterModal, els.tourModal]
       .forEach((modal) => {
         if (modal && !modal.hidden) {
           modal.hidden = true;
@@ -1139,22 +1223,88 @@
     }
   }
 
-  // ---------- 邀请 ----------
+  // ---------- 邀请链接 ----------
 
   function inviteLink() {
     return `${location.origin}${location.pathname}?r=${encodeURIComponent(state.code)}`;
   }
 
-  function openInvite() {
-    els.inviteLink.value = inviteLink();
-    els.inviteCode.textContent = state.code;
-    els.inviteModal.hidden = false;
-    activateModal(els.inviteModal, { initialFocus: els.inviteLink });
+  function focusInviteSection() {
+    const section = els.settingsInviteSection;
+    if (!section) return;
+    section.open = true;
+    setTimeout(() => section.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
   }
 
-  function closeInvite() {
-    els.inviteModal.hidden = true;
-    deactivateModal(els.inviteModal);
+  // ---------- 新手引导 ----------
+
+  let tourStep = 0;
+  const tourSeen = new Set();
+
+  function maybeShowTour() {
+    if (!state.code || !els.tourModal || !els.tourModal.hidden) return;
+    if (tourSeen.has(state.code) || lsGet(onboardedKey(state.code))) return;
+    openTour(false);
+  }
+
+  function openTour(force) {
+    if (force && state.code) {
+      lsRemove(onboardedKey(state.code));
+      tourSeen.delete(state.code);
+    }
+    tourStep = 0;
+    renderTourStep();
+    els.tourModal.hidden = false;
+    activateModal(els.tourModal, { initialFocus: els.tourNext });
+  }
+
+  function renderTourStep() {
+    const step = TOUR_STEPS[tourStep];
+    els.tourHeading.textContent = step.title;
+    els.tourText.textContent = step.text;
+    els.tourPrev.hidden = tourStep === 0;
+    els.tourNext.textContent = tourStep === TOUR_STEPS.length - 1 ? '开始使用' : '下一步';
+  }
+
+  function tourGoNext() {
+    if (tourStep < TOUR_STEPS.length - 1) {
+      tourStep += 1;
+      renderTourStep();
+    } else {
+      finishTour();
+    }
+  }
+
+  function finishTour() {
+    if (state.code) {
+      tourSeen.add(state.code);
+      lsSet(onboardedKey(state.code), '1');
+    }
+    els.tourModal.hidden = true;
+    deactivateModal(els.tourModal);
+  }
+
+  // ---------- 字号 ----------
+
+  function applyFontScale() {
+    if (lsGet(STORAGE_FONT) === 'large') {
+      document.documentElement.dataset.font = 'large';
+    } else {
+      delete document.documentElement.dataset.font;
+    }
+  }
+
+  function renderFontButtons() {
+    const large = lsGet(STORAGE_FONT) === 'large';
+    els.fontStandard.setAttribute('aria-pressed', String(!large));
+    els.fontLarge.setAttribute('aria-pressed', String(large));
+  }
+
+  function setFontScale(scale) {
+    if (scale === 'large') lsSet(STORAGE_FONT, 'large');
+    else lsRemove(STORAGE_FONT);
+    applyFontScale();
+    renderFontButtons();
   }
 
   // ---------- 通用确认 ----------
@@ -1446,6 +1596,25 @@
     els.streakPopover.style.top = `${Math.max(12, top)}px`;
   }
 
+  function closeDashPopover() {
+    els.dashPopover.hidden = true;
+  }
+
+  function openDashPopover() {
+    els.dashPopover.hidden = false;
+    const rect = els.dashHelpBtn.getBoundingClientRect();
+    const width = els.dashPopover.offsetWidth;
+    const height = els.dashPopover.offsetHeight;
+    let left = Math.min(rect.right - width, window.innerWidth - width - 12);
+    left = Math.max(12, left);
+    let top = rect.bottom + 8;
+    if (top + height > window.innerHeight - 12) {
+      top = rect.top - height - 8;
+    }
+    els.dashPopover.style.left = `${left}px`;
+    els.dashPopover.style.top = `${Math.max(12, top)}px`;
+  }
+
   // ---------- 事件 ----------
 
   function bindEvents() {
@@ -1524,8 +1693,31 @@
       state.searchTimer = setTimeout(renderList, 120);
     });
 
+    els.filterBtn.addEventListener('click', openFilter);
+    els.filterClose.addEventListener('click', closeFilter);
+    els.filterDone.addEventListener('click', closeFilter);
+    els.filterReset.addEventListener('click', resetFilters);
+    els.filterModal.addEventListener('click', (event) => {
+      if (event.target.dataset.close === 'filter') closeFilter();
+    });
+
+    els.activeFilters.addEventListener('click', (event) => {
+      const button = event.target.closest('[data-filter-clear]');
+      if (!button) return;
+      const kind = button.dataset.filterClear;
+      if (kind === 'status') state.status = 'all';
+      else if (kind === 'owner') state.owner = 'all';
+      else if (kind === 'hide') state.hideDone = false;
+      else resetFilters();
+      renderStatusFilters();
+      renderOwnerFilters();
+      renderFilterState();
+      renderList();
+    });
+
     els.hideSwitch.addEventListener('click', () => {
       state.hideDone = !state.hideDone;
+      renderFilterState();
       renderList();
     });
 
@@ -1534,6 +1726,7 @@
       if (!button) return;
       state.status = button.dataset.status;
       renderStatusFilters();
+      renderFilterState();
       renderList();
     });
 
@@ -1542,6 +1735,7 @@
       if (!button) return;
       state.owner = button.dataset.ownerFilter;
       renderOwnerFilters();
+      renderFilterState();
       renderList();
     });
 
@@ -1550,6 +1744,21 @@
     });
 
     els.listArea.addEventListener('click', (event) => {
+      const emptyEl = event.target.closest('[data-empty]');
+      if (emptyEl) {
+        const kind = emptyEl.dataset.empty;
+        if (kind === 'add') {
+          els.newTitle.focus();
+        } else if (kind === 'invite') {
+          openSettings();
+          focusInviteSection();
+        } else if (kind === 'clear') {
+          els.searchInput.value = '';
+          state.search = '';
+          clearFilters();
+        }
+        return;
+      }
       const actionEl = event.target.closest('[data-action]');
       if (!actionEl) return;
       const article = actionEl.closest('[data-id]');
@@ -1606,10 +1815,30 @@
     els.syncRetryBtn.addEventListener('click', () => sync(true));
     els.settingsBtn.addEventListener('click', openSettings);
     els.copyCodeBtn.addEventListener('click', () => copyText(inviteLink()));
-    els.copyInviteBtn.addEventListener('click', () => copyText(inviteLink()));
-    els.inviteClose.addEventListener('click', closeInvite);
-    els.inviteModal.addEventListener('click', (event) => {
-      if (event.target.dataset.close === 'invite') closeInvite();
+    els.dashHelpBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      if (!els.dashPopover.hidden) closeDashPopover();
+      else openDashPopover();
+    });
+
+    els.tourClose.addEventListener('click', finishTour);
+    els.tourSkip.addEventListener('click', finishTour);
+    els.tourPrev.addEventListener('click', () => {
+      if (tourStep > 0) {
+        tourStep -= 1;
+        renderTourStep();
+      }
+    });
+    els.tourNext.addEventListener('click', tourGoNext);
+    els.tourModal.addEventListener('click', (event) => {
+      if (event.target.dataset.close === 'tour') finishTour();
+    });
+
+    els.fontStandard.addEventListener('click', () => setFontScale('standard'));
+    els.fontLarge.addEventListener('click', () => setFontScale('large'));
+    els.replayTourBtn.addEventListener('click', () => {
+      closeSettings();
+      openTour(true);
     });
 
     els.spacesList.addEventListener('click', (event) => {
@@ -1715,11 +1944,15 @@
       if (!els.streakPopover.hidden && !els.streakPopover.contains(event.target) && !event.target.closest('[data-streak]')) {
         closePopover();
       }
+      if (!els.dashPopover.hidden && !els.dashPopover.contains(event.target) && !event.target.closest('#dashHelpBtn')) {
+        closeDashPopover();
+      }
     });
 
     document.addEventListener('keydown', (event) => {
       if (event.key !== 'Escape') return;
       closePopover();
+      closeDashPopover();
       if (!els.taskMenu.hidden) {
         closeMenu();
         return;
@@ -1727,7 +1960,8 @@
       const top = modalStack[modalStack.length - 1];
       if (top === els.roomDeleteModal) closeRoomDelete();
       else if (top === els.confirmModal) closeConfirm();
-      else if (top === els.inviteModal) closeInvite();
+      else if (top === els.filterModal) closeFilter();
+      else if (top === els.tourModal) finishTour();
       else if (top === els.editModal) closeEdit();
       else if (top === els.settingsModal) closeSettings();
     });
@@ -1735,10 +1969,12 @@
     window.addEventListener('resize', () => {
       closeMenu();
       closePopover();
+      closeDashPopover();
     });
     window.addEventListener('scroll', () => {
       closeMenu();
       closePopover();
+      closeDashPopover();
     }, { passive: true });
 
     document.addEventListener('visibilitychange', () => {
@@ -1769,7 +2005,6 @@
       identityChoices: $('#identityChoices'),
       identityRoom: $('#identityRoom'),
       identitySwitch: $('#identitySwitch'),
-      usingName: $('#usingName'),
       spaceName: $('#spaceName'),
       syncText: $('#syncText'),
       refreshBtn: $('#refreshBtn'),
@@ -1781,8 +2016,9 @@
       spacesList: $('#spacesList'),
       todayDate: $('#todayDate'),
       todayDone: $('#todayDone'),
-      todayTotal: $('#todayTotal'),
       dashMeta: $('#dashMeta'),
+      dashHelpBtn: $('#dashHelpBtn'),
+      dashPopover: $('#dashPopover'),
       progressBar: $('#progressBar'),
       progressFill: $('#progressFill'),
       personGrid: $('#personGrid'),
@@ -1794,8 +2030,16 @@
       addBtn: $('#addBtn'),
       viewTabs: $('#viewTabs'),
       searchInput: $('#searchInput'),
+      filterBtn: $('#filterBtn'),
+      filterCount: $('#filterCount'),
+      activeFilters: $('#activeFilters'),
+      filterModal: $('#filterModal'),
+      filterClose: $('#filterClose'),
+      filterReset: $('#filterReset'),
+      filterDone: $('#filterDone'),
+      filterTags: $('#filterTags'),
+      filterDue: $('#filterDue'),
       hideSwitch: $('#hideSwitch'),
-      hideCount: $('#hideCount'),
       statusFilters: $('#statusFilters'),
       ownerFilters: $('#ownerFilters'),
       sampleBanner: $('#sampleBanner'),
@@ -1814,11 +2058,13 @@
       editClose: $('#editClose'),
       editCancel: $('#editCancel'),
       editSave: $('#editSave'),
-      inviteModal: $('#inviteModal'),
-      inviteLink: $('#inviteLink'),
-      inviteCode: $('#inviteCode'),
-      inviteClose: $('#inviteClose'),
-      copyInviteBtn: $('#copyInviteBtn'),
+      tourModal: $('#tourModal'),
+      tourHeading: $('#tourHeading'),
+      tourText: $('#tourText'),
+      tourClose: $('#tourClose'),
+      tourSkip: $('#tourSkip'),
+      tourPrev: $('#tourPrev'),
+      tourNext: $('#tourNext'),
       confirmModal: $('#confirmModal'),
       confirmCancel: $('#confirmCancel'),
       confirmOk: $('#confirmOk'),
@@ -1842,6 +2088,10 @@
       copySettingsLinkBtn: $('#copySettingsLinkBtn'),
       settingsCode: $('#settingsCode'),
       copySettingsCodeBtn: $('#copySettingsCodeBtn'),
+      settingsInviteSection: $('#settingsInviteSection'),
+      fontStandard: $('#fontStandard'),
+      fontLarge: $('#fontLarge'),
+      replayTourBtn: $('#replayTourBtn'),
       exportBtn: $('#exportBtn'),
       clearDoneBtn: $('#clearDoneBtn'),
       leaveBtn: $('#leaveBtn'),
@@ -1860,6 +2110,8 @@
   function init() {
     cacheEls();
     bindEvents();
+    applyFontScale();
+    renderFontButtons();
     renderSpaces();
     const params = new URLSearchParams(location.search);
     const fromUrl = (params.get('r') || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
