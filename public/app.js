@@ -69,6 +69,23 @@
   const MAX_VOICE_RESTART = 2;
   const templatesKey = (code) => `twotodo.templates.${code}`;
 
+  // ---------- E4 提醒 / 通知 / PWA ----------
+  const REMINDER_WINDOW_MS = 10 * 60 * 1000; // 到期前 10 分钟进入提醒
+  const REMINDER_POLL_MS = 30 * 1000;        // 每 30 秒重算一次
+  const SNOOZE_HOUR_MS = 60 * 60 * 1000;     // 稍后 1 小时
+  const NOTIFY_TITLE = 'Twofus · 两人份';
+  const DEFAULT_NOTIFY = {
+    enabled: false,          // 浏览器通知
+    digestEnabled: false,
+    digestTime: '09:00',
+    quietStart: '22:00',
+    quietEnd: '08:00'
+  };
+  const notifySettingsKey = (code) => `twotodo.notify.${code}`;
+  const notifiedKey = (code) => `twotodo.notified.${code}`;
+  const snoozeKey = (code) => `twotodo.snooze.${code}`;
+  const digestKey = (code) => `twotodo.digest.${code}`;
+
   const state = {
     code: null,
     me: null,
@@ -92,12 +109,15 @@
     confirmTaskId: null,
     toastTimer: null,
     searchTimer: null,
-    pollTimer: null
+    pollTimer: null,
+    reminderTimer: null,
+    reminders: { due: [], overdue: [] }
   };
   const selectedIds = new Set();
   const templateState = { selected: null, owner: null, busy: false };
 
   let els = {};
+  let deferredInstallPrompt = null;
 
   // ---------- 工具 ----------
 
@@ -586,6 +606,7 @@
     renderList();
     renderFilterState();
     maybeShowTour();
+    refreshReminders();
   }
 
   function renderIdentitySwitch() {
@@ -1097,7 +1118,7 @@
   function roomLost(message) {
     const code = state.code;
     const text = message || '清单不存在或已失效';
-    [els.editModal, els.confirmModal, els.settingsModal, els.roomDeleteModal, els.filterModal, els.tourModal]
+    [els.editModal, els.confirmModal, els.settingsModal, els.roomDeleteModal, els.filterModal, els.tourModal, els.reminderModal]
       .forEach((modal) => {
         if (modal && !modal.hidden) {
           modal.hidden = true;
@@ -1892,6 +1913,7 @@
       els.deleteRoomBtn.textContent = '注销这个空间';
     }
     refreshSettingsButtons();
+    syncNotifySettingsUI();
   }
 
   function refreshSettingsButtons() {
@@ -2590,6 +2612,337 @@
     }
   }
 
+  // ---------- E4 提醒中心 / 系统通知 / PWA ----------
+
+  function hmToMinutes(hm) {
+    const m = /^(\d{2}):(\d{2})$/.exec(hm || '');
+    if (!m) return 0;
+    return Number(m[1]) * 60 + Number(m[2]);
+  }
+
+  // 免打扰：支持跨夜（如 22:00–08:00）；起止相同视为不启用
+  function isQuietHours(settings, now = new Date()) {
+    const start = hmToMinutes(settings.quietStart);
+    const end = hmToMinutes(settings.quietEnd);
+    if (start === end) return false;
+    const cur = now.getHours() * 60 + now.getMinutes();
+    if (start < end) return cur >= start && cur < end;
+    return cur >= start || cur < end;
+  }
+
+  // 本地通知设置：损坏 / 缺字段时安全回退默认，不抛异常
+  function readNotifySettings() {
+    if (!state.code) return { ...DEFAULT_NOTIFY };
+    let parsed = {};
+    try {
+      parsed = JSON.parse(lsGet(notifySettingsKey(state.code)) || '{}');
+    } catch {
+      parsed = {};
+    }
+    if (!parsed || typeof parsed !== 'object') parsed = {};
+    const validHm = (value, fallback) =>
+      typeof value === 'string' && /^\d{2}:\d{2}$/.test(value) ? value : fallback;
+    return {
+      enabled: parsed.enabled === true,
+      digestEnabled: parsed.digestEnabled === true,
+      digestTime: validHm(parsed.digestTime, DEFAULT_NOTIFY.digestTime),
+      quietStart: validHm(parsed.quietStart, DEFAULT_NOTIFY.quietStart),
+      quietEnd: validHm(parsed.quietEnd, DEFAULT_NOTIFY.quietEnd)
+    };
+  }
+
+  function writeNotifySettings(patch) {
+    if (!state.code) return readNotifySettings();
+    const next = { ...readNotifySettings(), ...patch };
+    lsSet(notifySettingsKey(state.code), JSON.stringify(next));
+    return next;
+  }
+
+  // 通用安全对象解析（notified / snooze 都是字符串键的 map）
+  function readMap(key) {
+    try {
+      const parsed = JSON.parse(lsGet(key) || '{}');
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function buildReminders() {
+    const empty = { due: [], overdue: [] };
+    if (!state.room || !state.me) return empty;
+    const now = Date.now();
+    const snooze = readMap(snoozeKey(state.code));
+    const due = [];
+    const overdue = [];
+    for (const task of state.room.tasks) {
+      if (!task || task.deletedAt) continue;
+      if (task.status === 'done' || task.status === 'dropped') continue;
+      if (!task.dueAt) continue;
+      const dueMs = Date.parse(task.dueAt);
+      if (Number.isNaN(dueMs)) continue;
+      if (now < dueMs - REMINDER_WINDOW_MS) continue; // 未进入到期前 10 分钟窗口
+      const untilMs = Date.parse(snooze[task.id]);
+      if (!Number.isNaN(untilMs) && untilMs > now) continue; // 稍后提醒生效中
+      const item = { task, dueMs };
+      if (dueMs < now) overdue.push(item);
+      else due.push(item);
+    }
+    due.sort((a, b) => a.dueMs - b.dueMs);
+    overdue.sort((a, b) => a.dueMs - b.dueMs);
+    return { due, overdue };
+  }
+
+  function allReminderItems() {
+    return [...state.reminders.overdue, ...state.reminders.due];
+  }
+
+  // 清理已到期的稍后记录，避免 localStorage 无限增长
+  function pruneSnooze() {
+    if (!state.code) return;
+    const key = snoozeKey(state.code);
+    const map = readMap(key);
+    const now = Date.now();
+    let changed = false;
+    Object.keys(map).forEach((id) => {
+      const untilMs = Date.parse(map[id]);
+      if (Number.isNaN(untilMs) || untilMs <= now) {
+        delete map[id];
+        changed = true;
+      }
+    });
+    if (changed) lsSet(key, JSON.stringify(map));
+  }
+
+  function renderReminderBadge() {
+    const count = state.reminders.due.length + state.reminders.overdue.length;
+    els.reminderCount.textContent = count > 99 ? '99+' : String(count);
+    els.reminderCount.hidden = count === 0;
+  }
+
+  function refreshReminders() {
+    if (!state.room || !state.me) {
+      state.reminders = { due: [], overdue: [] };
+      if (els.reminderCount) els.reminderCount.hidden = true;
+      return;
+    }
+    pruneSnooze();
+    state.reminders = buildReminders();
+    renderReminderBadge();
+    if (!els.reminderModal.hidden) renderReminderModal();
+  }
+
+  function reminderItemHtml(item, kind) {
+    const task = item.task;
+    const isOverdue = kind === 'overdue';
+    return `
+      <li class="reminder-item${isOverdue ? ' is-overdue' : ''}" data-id="${esc(task.id)}">
+        <div class="reminder-item-main">
+          <p class="reminder-item-title">${esc(task.title)}</p>
+          <p class="reminder-item-meta">
+            <span class="reminder-due${isOverdue ? ' reminder-due-overdue' : ''}">${isOverdue ? '已逾期 · ' : ''}${esc(formatDue(task.dueAt))}</span>
+            <span class="reminder-owner">${esc(ownerLabel(task.owner))}</span>
+          </p>
+        </div>
+        <div class="reminder-item-actions">
+          <button class="btn btn-primary btn-sm" type="button" data-reminder-action="done">完成</button>
+          <button class="btn btn-secondary btn-sm" type="button" data-reminder-action="snooze-hour">稍后 1 小时</button>
+          <button class="btn btn-secondary btn-sm" type="button" data-reminder-action="snooze-tomorrow">明天</button>
+        </div>
+      </li>`;
+  }
+
+  function renderReminderModal() {
+    const { due, overdue } = state.reminders;
+    const total = due.length + overdue.length;
+    els.reminderEmpty.hidden = total !== 0;
+    els.reminderFooter.hidden = total === 0;
+    const group = (title, items, kind) => {
+      if (!items.length) return '';
+      return `
+        <section class="reminder-group">
+          <h3 class="reminder-group-title">${title}<span class="reminder-group-count">${items.length}</span></h3>
+          <ul class="reminder-list">${items.map((it) => reminderItemHtml(it, kind)).join('')}</ul>
+        </section>`;
+    };
+    els.reminderGroups.innerHTML =
+      group('即将到期', due, 'due') + group('已逾期', overdue, 'overdue');
+  }
+
+  function openReminder() {
+    refreshReminders();
+    renderReminderModal();
+    els.reminderModal.hidden = false;
+    activateModal(els.reminderModal, { initialFocus: els.reminderClose });
+  }
+
+  function closeReminder() {
+    if (els.reminderModal.hidden) return;
+    els.reminderModal.hidden = true;
+    deactivateModal(els.reminderModal);
+  }
+
+  function snoozeTask(id, mode) {
+    if (!state.code) return;
+    const until = new Date();
+    if (mode === 'hour') {
+      until.setTime(until.getTime() + SNOOZE_HOUR_MS);
+    } else {
+      until.setDate(until.getDate() + 1);
+      until.setHours(9, 0, 0, 0);
+    }
+    const key = snoozeKey(state.code);
+    const map = readMap(key);
+    map[id] = until.toISOString();
+    lsSet(key, JSON.stringify(map));
+    refreshReminders();
+    toast(mode === 'hour' ? '已延后 1 小时再提醒' : '明天 09:00 再提醒');
+  }
+
+  function fallbackNotification(title, options) {
+    if (!('Notification' in window)) return;
+    try {
+      const notification = new Notification(title, options);
+      notification.onclick = () => window.focus();
+    } catch {
+      /* 部分浏览器要求必须通过 SW 展示，忽略 */
+    }
+  }
+
+  function showSystemNotification(title, body, tag) {
+    const options = {
+      body,
+      tag,
+      icon: '/icon-192.png',
+      badge: '/icon-192.png',
+      data: { code: state.code || '' }
+    };
+    if (navigator.serviceWorker && navigator.serviceWorker.ready) {
+      navigator.serviceWorker.ready
+        .then((registration) => registration.showNotification(title, options))
+        .catch(() => fallbackNotification(title, options));
+    } else {
+      fallbackNotification(title, options);
+    }
+  }
+
+  function maybeNotify() {
+    if (!state.room || !state.code || !('Notification' in window)) return;
+    const settings = readNotifySettings();
+    if (Notification.permission !== 'granted' || !settings.enabled) return;
+    if (isQuietHours(settings)) return; // 免打扰不弹系统通知（提醒中心仍记录），不写指纹
+    const key = notifiedKey(state.code);
+    const notified = readMap(key);
+    let changed = false;
+    allReminderItems().forEach((item) => {
+      const task = item.task;
+      const fingerprint = `${task.id}@${task.dueAt}`;
+      if (notified[fingerprint]) return;
+      const overdue = item.dueMs < Date.now();
+      const body = overdue ? `「${task.title}」已逾期` : `「${task.title}」还有 10 分钟到期`;
+      showSystemNotification(NOTIFY_TITLE, body, task.id);
+      notified[fingerprint] = Date.now();
+      changed = true;
+    });
+    if (changed) lsSet(key, JSON.stringify(notified));
+  }
+
+  function maybeDigest() {
+    if (!state.room || !state.code || !('Notification' in window)) return;
+    const settings = readNotifySettings();
+    if (!settings.digestEnabled || Notification.permission !== 'granted') return;
+    if (isQuietHours(settings)) return;
+    const now = new Date();
+    const current = now.getHours() * 60 + now.getMinutes();
+    if (Math.abs(current - hmToMinutes(settings.digestTime)) > 1) return; // ±1 分钟
+    const today = todayKey();
+    if (lsGet(digestKey(state.code)) === today) return;
+    const pending = state.room.tasks.filter(
+      (task) => !task.deletedAt && task.status !== 'done' && task.status !== 'dropped' && task.dueAt
+    );
+    const overdueCount = pending.filter((task) => Date.parse(task.dueAt) < Date.now()).length;
+    const body = overdueCount > 0 ? `${overdueCount} 件已逾期，记得看看` : '暂无逾期，按节奏来就好';
+    showSystemNotification(NOTIFY_TITLE, `今天有 ${pending.length} 件事`, `digest-${today}`);
+    lsSet(digestKey(state.code), today);
+  }
+
+  function tickReminders() {
+    if (!state.room || !state.me) return;
+    refreshReminders();
+    maybeNotify();
+    maybeDigest();
+  }
+
+  function startReminderEngine() {
+    clearInterval(state.reminderTimer);
+    state.reminderTimer = setInterval(tickReminders, REMINDER_POLL_MS);
+  }
+
+  function updateNotifyStatus() {
+    if (!('Notification' in window)) {
+      els.notifyStatus.textContent = '当前浏览器不支持系统通知';
+      return;
+    }
+    const settings = readNotifySettings();
+    if (Notification.permission === 'denied') {
+      els.notifyStatus.textContent = '被浏览器拒绝：请点地址栏左侧的站点信息，在通知权限里重新允许';
+    } else if (Notification.permission === 'granted' && settings.enabled) {
+      els.notifyStatus.textContent = '已开启';
+    } else {
+      els.notifyStatus.textContent = '未开启';
+    }
+  }
+
+  function syncNotifySettingsUI() {
+    if (!state.room) return;
+    const settings = readNotifySettings();
+    els.notifyToggle.setAttribute('aria-checked', String(settings.enabled));
+    els.digestToggle.setAttribute('aria-checked', String(settings.digestEnabled));
+    els.digestTime.value = settings.digestTime;
+    els.quietStart.value = settings.quietStart;
+    els.quietEnd.value = settings.quietEnd;
+    updateNotifyStatus();
+    updateInstallUI();
+  }
+
+  function isIos() {
+    return /iPad|iPhone|iPod/.test(navigator.userAgent);
+  }
+
+  function updateInstallUI() {
+    if (!els.installBtn) return;
+    if (isIos()) {
+      els.installBtn.hidden = true;
+      els.iosInstallHint.hidden = false;
+    } else if (deferredInstallPrompt) {
+      els.installBtn.hidden = false;
+      els.iosInstallHint.hidden = true;
+    } else {
+      els.installBtn.hidden = true;
+      els.iosInstallHint.hidden = true;
+    }
+  }
+
+  function setupInstallPrompt() {
+    window.addEventListener('beforeinstallprompt', (event) => {
+      event.preventDefault();
+      deferredInstallPrompt = event;
+      updateInstallUI();
+    });
+    window.addEventListener('appinstalled', () => {
+      deferredInstallPrompt = null;
+      updateInstallUI();
+      toast('已添加到桌面');
+    });
+  }
+
+  function registerServiceWorker() {
+    if (!navigator.serviceWorker) return;
+    navigator.serviceWorker.register('/sw.js').catch((err) => {
+      console.warn('Service Worker 注册失败：', err);
+    });
+  }
+
   // ---------- 事件 ----------
 
   function bindEvents() {
@@ -2905,6 +3258,46 @@
     els.syncRetryBtn.addEventListener('click', () => sync(true));
     els.settingsBtn.addEventListener('click', openSettings);
 
+    els.reminderBtn.addEventListener('click', openReminder);
+    els.reminderClose.addEventListener('click', closeReminder);
+    els.reminderReadAll.addEventListener('click', () => {
+      if (!state.room) return;
+      const items = allReminderItems();
+      if (!items.length) return;
+      const until = new Date();
+      until.setDate(until.getDate() + 1);
+      until.setHours(9, 0, 0, 0);
+      const key = snoozeKey(state.code);
+      const map = readMap(key);
+      items.forEach(({ task }) => {
+        map[task.id] = until.toISOString();
+      });
+      lsSet(key, JSON.stringify(map));
+      refreshReminders();
+      toast('已全部标记为已读，明天 09:00 再提醒');
+    });
+    els.reminderModal.addEventListener('click', (event) => {
+      if (event.target.dataset.close === 'reminder') closeReminder();
+    });
+    els.reminderReadAll.addEventListener('click', closeReminder);
+    els.reminderGroups.addEventListener('click', (event) => {
+      const button = event.target.closest('[data-reminder-action]');
+      if (!button) return;
+      const item = button.closest('[data-id]');
+      if (!item) return;
+      const id = item.dataset.id;
+      const action = button.dataset.reminderAction;
+      if (action === 'done') {
+        patchTask(id, { status: 'done' }).then((ok) => {
+          if (ok !== false) refreshReminders();
+        });
+      } else if (action === 'snooze-hour') {
+        snoozeTask(id, 'hour');
+      } else if (action === 'snooze-tomorrow') {
+        snoozeTask(id, 'tomorrow');
+      }
+    });
+
     els.selectBtn.addEventListener('click', () => {
       if (state.selectMode) exitSelectMode();
       else enterSelectMode();
@@ -2981,6 +3374,91 @@
     els.settingsClose.addEventListener('click', closeSettings);
     els.settingsModal.addEventListener('click', (event) => {
       if (event.target.dataset.close === 'settings') closeSettings();
+    });
+
+    els.notifyToggle.addEventListener('click', async () => {
+      if (!('Notification' in window)) {
+        toast('当前浏览器不支持系统通知');
+        return;
+      }
+      const settings = readNotifySettings();
+      if (settings.enabled) {
+        writeNotifySettings({ enabled: false });
+        syncNotifySettingsUI();
+        return;
+      }
+      let permission = Notification.permission;
+      if (permission === 'default') {
+        try {
+          permission = await Notification.requestPermission();
+        } catch {
+          permission = Notification.permission;
+        }
+      }
+      if (permission === 'granted') {
+        writeNotifySettings({ enabled: true });
+        syncNotifySettingsUI();
+        toast('浏览器通知已开启');
+      } else if (permission === 'denied') {
+        writeNotifySettings({ enabled: false });
+        syncNotifySettingsUI();
+        toast('通知权限被拒，请在浏览器站点设置中恢复');
+      } else {
+        syncNotifySettingsUI();
+      }
+    });
+
+    els.digestToggle.addEventListener('click', () => {
+      const settings = readNotifySettings();
+      writeNotifySettings({ digestEnabled: !settings.digestEnabled });
+      syncNotifySettingsUI();
+    });
+
+    els.digestTime.addEventListener('change', () => {
+      writeNotifySettings({ digestTime: els.digestTime.value || DEFAULT_NOTIFY.digestTime });
+      syncNotifySettingsUI();
+    });
+    els.quietStart.addEventListener('change', () => {
+      writeNotifySettings({ quietStart: els.quietStart.value || DEFAULT_NOTIFY.quietStart });
+    });
+    els.quietEnd.addEventListener('change', () => {
+      writeNotifySettings({ quietEnd: els.quietEnd.value || DEFAULT_NOTIFY.quietEnd });
+    });
+
+    els.testNotifyBtn.addEventListener('click', async () => {
+      if (!('Notification' in window)) {
+        toast('当前浏览器不支持系统通知');
+        return;
+      }
+      if (Notification.permission !== 'granted') {
+        let permission = Notification.permission;
+        if (permission === 'default') {
+          try {
+            permission = await Notification.requestPermission();
+          } catch {
+            permission = Notification.permission;
+          }
+        }
+        syncNotifySettingsUI();
+        if (permission !== 'granted') {
+          toast('请先开启浏览器通知权限');
+          return;
+        }
+      }
+      showSystemNotification(NOTIFY_TITLE, '这是一条测试通知，收到说明提醒可以正常工作。', 'test-notify');
+      toast('测试通知已发送');
+    });
+
+    els.installBtn.addEventListener('click', async () => {
+      if (!deferredInstallPrompt) return;
+      deferredInstallPrompt.prompt();
+      try {
+        await deferredInstallPrompt.userChoice;
+      } catch {
+        /* 用户未选择或浏览器拒绝，忽略 */
+      }
+      deferredInstallPrompt = null;
+      updateInstallUI();
     });
     els.newSpaceBtn.addEventListener('click', () => {
       closeSettings();
@@ -3105,6 +3583,7 @@
         if (top === els.filterModal) { closeFilter(); return; }
         if (top === els.tourModal) { finishTour(); return; }
         if (top === els.editModal) { closeEdit(); return; }
+        if (top === els.reminderModal) { closeReminder(); return; }
         if (top === els.settingsModal) { closeSettings(); return; }
         if (state.selectMode) {
           exitSelectMode();
@@ -3298,7 +3777,25 @@
       deleteConfirmInput: $('#deleteConfirmInput'),
       deleteConfirmError: $('#deleteConfirmError'),
       deleteCancel: $('#deleteCancel'),
-      deleteConfirmBtn: $('#deleteConfirmBtn')
+      deleteConfirmBtn: $('#deleteConfirmBtn'),
+      reminderBtn: $('#reminderBtn'),
+      reminderCount: $('#reminderCount'),
+      reminderModal: $('#reminderModal'),
+      reminderClose: $('#reminderClose'),
+      reminderReadAll: $('#reminderReadAll'),
+      reminderGroups: $('#reminderGroups'),
+      reminderEmpty: $('#reminderEmpty'),
+      reminderFooter: $('#reminderFooter'),
+      reminderReadAll: $('#reminderReadAll'),
+      notifyToggle: $('#notifyToggle'),
+      notifyStatus: $('#notifyStatus'),
+      digestToggle: $('#digestToggle'),
+      digestTime: $('#digestTime'),
+      quietStart: $('#quietStart'),
+      quietEnd: $('#quietEnd'),
+      testNotifyBtn: $('#testNotifyBtn'),
+      installBtn: $('#installBtn'),
+      iosInstallHint: $('#iosInstallHint')
     };
   }
 
@@ -3315,6 +3812,9 @@
     if (code) loadRoom(code);
     else showCreate();
     startPolling();
+    registerServiceWorker();
+    setupInstallPrompt();
+    startReminderEngine();
   }
 
   init();
