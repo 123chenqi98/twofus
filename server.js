@@ -20,6 +20,14 @@ const OWNERS = new Set(['a', 'b', 'shared']);
 const STATUSES = new Set(['todo', 'doing', 'done', 'dropped']);
 const MAX_BODY = 64 * 1024;
 const MAX_ROOMS = 5000;
+const SCHEMA_VERSION = 2;
+const MAX_TASKS = 1000; // 单空间有效任务上限
+const MAX_ROOM_NAME = 20; // 空间名最大长度
+const TRASH_RETENTION_MS = 30 * 24 * 60 * 60 * 1000; // 软删除保留 30 天
+const UNDO_RESTORE_MS = 10 * 60 * 1000; // 任务删除后 10 分钟内可撤销
+const SNAPSHOT_KEEP = 7; // 每日快照保留天数
+const WRITE_WINDOW_MS = 10 * 60 * 1000;
+const WRITE_LIMIT = 120; // 每 IP 10 分钟写操作上限
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -33,8 +41,8 @@ const MIME = {
   '.txt': 'text/plain; charset=utf-8'
 };
 
-/** @type {{rooms: Record<string, any>}} */
-let store = { rooms: {} };
+/** @type {{schemaVersion: number, rooms: Record<string, any>}} */
+let store = { schemaVersion: SCHEMA_VERSION, rooms: {} };
 let saveChain = Promise.resolve();
 
 function nowIso() {
@@ -43,6 +51,17 @@ function nowIso() {
 
 function newId() {
   return crypto.randomUUID();
+}
+
+function sha256(text) {
+  return crypto.createHash('sha256').update(String(text)).digest('hex');
+}
+
+function localDateKey(date = new Date()) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
 }
 
 function newCode() {
@@ -73,6 +92,48 @@ function touchRoom(room) {
   room.updatedAt = nowIso();
 }
 
+function migrateStore(parsed) {
+  let changed = false;
+  if (parsed.schemaVersion !== SCHEMA_VERSION) {
+    parsed.schemaVersion = SCHEMA_VERSION;
+    changed = true;
+  }
+  if (!parsed.rooms || typeof parsed.rooms !== 'object') {
+    parsed.rooms = {};
+    changed = true;
+  }
+  for (const room of Object.values(parsed.rooms)) {
+    if (!room || typeof room !== 'object') continue;
+    if (typeof room.name !== 'string' || !room.name) {
+      const a =
+        room.names && typeof room.names.a === 'string' ? room.names.a : '';
+      const b =
+        room.names && typeof room.names.b === 'string' ? room.names.b : '';
+      room.name = cleanText(`${a} & ${b}`, MAX_ROOM_NAME);
+      changed = true;
+    }
+    if (room.deletedAt === undefined) {
+      room.deletedAt = null;
+      changed = true;
+    }
+    if (room.ownerTokenHash === undefined) {
+      room.ownerTokenHash = null;
+      changed = true;
+    }
+    if (!Array.isArray(room.tasks)) {
+      room.tasks = [];
+      changed = true;
+    }
+    for (const task of room.tasks) {
+      if (task && task.deletedAt === undefined) {
+        task.deletedAt = null;
+        changed = true;
+      }
+    }
+  }
+  return { store: parsed, changed };
+}
+
 async function loadStore() {
   await fsp.mkdir(DATA_DIR, { recursive: true });
   for (const file of [STORE_FILE, BACKUP_FILE]) {
@@ -80,7 +141,12 @@ async function loadStore() {
       const raw = await fsp.readFile(file, 'utf8');
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === 'object' && parsed.rooms) {
-        store = parsed;
+        const result = migrateStore(parsed);
+        store = result.store;
+        if (result.changed) {
+          console.log('[store] 已迁移到 schema v2');
+          scheduleSave();
+        }
         return;
       }
     } catch (err) {
@@ -89,7 +155,53 @@ async function loadStore() {
       }
     }
   }
-  store = { rooms: {} };
+  store = { schemaVersion: SCHEMA_VERSION, rooms: {} };
+}
+
+function purgeExpired() {
+  const now = Date.now();
+  let changed = false;
+  for (const [code, room] of Object.entries(store.rooms)) {
+    if (room.deletedAt && now - Date.parse(room.deletedAt) > TRASH_RETENTION_MS) {
+      delete store.rooms[code];
+      changed = true;
+      continue;
+    }
+    if (!room.deletedAt && Array.isArray(room.tasks)) {
+      const before = room.tasks.length;
+      room.tasks = room.tasks.filter(
+        (task) => !(task.deletedAt && now - Date.parse(task.deletedAt) > TRASH_RETENTION_MS)
+      );
+      if (room.tasks.length !== before) changed = true;
+    }
+  }
+  if (changed) scheduleSave();
+  return changed;
+}
+
+async function writeSnapshot() {
+  try {
+    const snapshot = path.join(DATA_DIR, `store.snapshot-${localDateKey()}.json`);
+    let exists = false;
+    try {
+      await fsp.access(snapshot);
+      exists = true;
+    } catch {
+      exists = false;
+    }
+    if (!exists) {
+      await fsp.copyFile(STORE_FILE, snapshot);
+    }
+    const files = (await fsp.readdir(DATA_DIR))
+      .filter((file) => /^store\.snapshot-.*\.json$/.test(file))
+      .sort()
+      .reverse();
+    for (const oldFile of files.slice(SNAPSHOT_KEEP)) {
+      await fsp.unlink(path.join(DATA_DIR, oldFile));
+    }
+  } catch (err) {
+    console.error('[store] 快照失败:', err.message);
+  }
 }
 
 function scheduleSave() {
@@ -103,6 +215,7 @@ function scheduleSave() {
       if (err.code !== 'ENOENT') console.error('[store] 备份失败:', err.message);
     }
     await fsp.rename(tmp, STORE_FILE);
+    await writeSnapshot();
   }).catch((err) => {
     console.error('[store] 保存失败:', err.message);
   });
@@ -111,11 +224,13 @@ function scheduleSave() {
 function publicRoom(room) {
   return {
     code: room.code,
+    name: room.name,
     names: room.names,
-    tasks: room.tasks,
+    tasks: room.tasks.filter((task) => !task.deletedAt),
     version: room.version,
     createdAt: room.createdAt,
-    updatedAt: room.updatedAt
+    updatedAt: room.updatedAt,
+    hasOwner: Boolean(room.ownerTokenHash)
   };
 }
 
@@ -132,6 +247,7 @@ function seedTasks() {
     updatedAt: new Date(now - offsetMs).toISOString(),
     completedAt: null,
     droppedAt: null,
+    deletedAt: null,
     ...patch
   });
   return [
@@ -166,20 +282,24 @@ function seedTasks() {
   ];
 }
 
-function createRoom(nameA, nameB) {
+function createRoom(nameA, nameB, withSamples) {
   const code = newCode();
   const now = nowIso();
+  const ownerToken = crypto.randomBytes(24).toString('hex');
   const room = {
     code,
+    name: cleanText(`${nameA} & ${nameB}`, MAX_ROOM_NAME),
     names: { a: nameA, b: nameB },
-    tasks: seedTasks(),
+    tasks: withSamples === true ? seedTasks() : [],
     version: 1,
     createdAt: now,
-    updatedAt: now
+    updatedAt: now,
+    ownerTokenHash: sha256(ownerToken),
+    deletedAt: null
   };
   store.rooms[code] = room;
   scheduleSave();
-  return room;
+  return { room, ownerToken };
 }
 
 function json(res, status, data) {
@@ -296,17 +416,44 @@ function allowCreate(ip) {
   return true;
 }
 
+const writeHits = new Map();
+
+function allowWrite(ip) {
+  const now = Date.now();
+  const hits = (writeHits.get(ip) || []).filter((t) => now - t < WRITE_WINDOW_MS);
+  if (hits.length >= WRITE_LIMIT) {
+    writeHits.set(ip, hits);
+    return false;
+  }
+  hits.push(now);
+  writeHits.set(ip, hits);
+  if (writeHits.size > 5000) {
+    for (const [key, list] of writeHits) {
+      if (!list.some((t) => now - t < WRITE_WINDOW_MS)) writeHits.delete(key);
+    }
+  }
+  return true;
+}
+
 async function handleApi(req, res, pathname) {
   const parts = pathname.split('/').filter(Boolean);
 
   if (req.method === 'GET' && pathname === '/api/health') {
-    json(res, 200, { ok: true, rooms: Object.keys(store.rooms).length });
+    const allRooms = Object.values(store.rooms);
+    const activeRooms = allRooms.filter((room) => !room.deletedAt).length;
+    json(res, 200, {
+      ok: true,
+      rooms: activeRooms,
+      deletedRooms: allRooms.length - activeRooms,
+      schemaVersion: SCHEMA_VERSION
+    });
     return;
   }
 
   if (req.method === 'POST' && pathname === '/api/rooms') {
     const ip = clientIp(req);
-    if (Object.keys(store.rooms).length >= MAX_ROOMS) {
+    const activeCount = Object.values(store.rooms).filter((room) => !room.deletedAt).length;
+    if (activeCount >= MAX_ROOMS) {
       fail(res, 503, '空间数量已达上限，请稍后再试');
       return;
     }
@@ -325,8 +472,8 @@ async function handleApi(req, res, pathname) {
       fail(res, 400, '两个人的名字要不一样');
       return;
     }
-    const room = createRoom(nameA, nameB);
-    json(res, 201, { room: publicRoom(room) });
+    const created = createRoom(nameA, nameB, body.withSamples === true);
+    json(res, 201, { room: publicRoom(created.room), ownerToken: created.ownerToken });
     return;
   }
 
@@ -341,14 +488,135 @@ async function handleApi(req, res, pathname) {
     fail(res, 404, '邀请码不存在或已失效');
     return;
   }
+  if (room.deletedAt) {
+    fail(res, 410, '这个空间已注销');
+    return;
+  }
 
   if (req.method === 'GET' && parts.length === 3) {
+    const url = new URL(req.url, 'http://localhost');
+    const v = url.searchParams.get('v');
+    if (v !== null && String(room.version) === v) {
+      json(res, 200, { unchanged: true, version: room.version, updatedAt: room.updatedAt });
+      return;
+    }
     json(res, 200, { room: publicRoom(room) });
+    return;
+  }
+
+  if (req.method === 'GET' && parts.length === 4 && parts[3] === 'export') {
+    const stamp = localDateKey().replace(/-/g, '');
+    const payload = JSON.stringify({ ...publicRoom(room), exportedAt: nowIso() });
+    res.writeHead(200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Content-Disposition': `attachment; filename="twofus-${code}-${stamp}.json"`,
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff'
+    });
+    res.end(payload);
+    return;
+  }
+
+  if (req.method !== 'GET' && !allowWrite(clientIp(req))) {
+    fail(res, 429, '操作太频繁了，请稍后再试');
+    return;
+  }
+
+  if (req.method === 'PATCH' && parts.length === 3) {
+    const body = await readBody(req);
+    if (body.name === undefined && body.names === undefined) {
+      fail(res, 400, '没有要修改的内容');
+      return;
+    }
+    if (body.name !== undefined) {
+      const name = cleanText(body.name, MAX_ROOM_NAME);
+      if (!name) {
+        fail(res, 400, '空间名称不能为空');
+        return;
+      }
+      room.name = name;
+    }
+    if (body.names !== undefined) {
+      if (!body.names || typeof body.names !== 'object') {
+        fail(res, 400, '成员名字不能为空');
+        return;
+      }
+      const a = cleanText(body.names.a, 12);
+      const b = cleanText(body.names.b, 12);
+      if (!a || !b) {
+        fail(res, 400, '成员名字不能为空');
+        return;
+      }
+      if (a === b) {
+        fail(res, 400, '两个人的名字要不一样');
+        return;
+      }
+      room.names = { a, b };
+    }
+    touchRoom(room);
+    scheduleSave();
+    json(res, 200, { room: publicRoom(room) });
+    return;
+  }
+
+  if (req.method === 'DELETE' && parts.length === 3) {
+    const body = await readBody(req);
+    const confirmCode = String(body.confirmCode || '').trim().toUpperCase();
+    if (confirmCode !== code) {
+      fail(res, 400, '请输入正确的空间码确认');
+      return;
+    }
+    if (room.ownerTokenHash && sha256(body.ownerToken || '') !== room.ownerTokenHash) {
+      fail(res, 403, '只有创建者可以注销这个空间');
+      return;
+    }
+    room.deletedAt = nowIso();
+    touchRoom(room);
+    scheduleSave();
+    json(res, 200, { ok: true });
+    return;
+  }
+
+  if (
+    req.method === 'POST' &&
+    parts.length === 5 &&
+    parts[3] === 'tasks' &&
+    parts[4] === 'clear'
+  ) {
+    const body = await readBody(req);
+    let statuses = body.statuses;
+    if (statuses === undefined) statuses = ['done', 'dropped'];
+    if (
+      !Array.isArray(statuses) ||
+      statuses.some((status) => status !== 'done' && status !== 'dropped')
+    ) {
+      fail(res, 400, '只能清空已完成或已放弃的待办');
+      return;
+    }
+    const allowed = new Set(statuses);
+    const now = nowIso();
+    let removed = 0;
+    for (const task of room.tasks) {
+      if (!task.deletedAt && allowed.has(task.status)) {
+        task.deletedAt = now;
+        removed += 1;
+      }
+    }
+    if (removed) {
+      touchRoom(room);
+      scheduleSave();
+    }
+    json(res, 200, { ok: true, removed, room: publicRoom(room) });
     return;
   }
 
   if (req.method === 'POST' && parts.length === 4 && parts[3] === 'tasks') {
     const body = await readBody(req);
+    const activeTasks = room.tasks.filter((task) => !task.deletedAt).length;
+    if (activeTasks >= MAX_TASKS) {
+      fail(res, 409, '这个空间的待办太多了，先清理一些吧');
+      return;
+    }
     const title = cleanText(body.title, 80);
     const note = cleanText(body.note, 200);
     const owner = isValidOwner(body.owner) ? body.owner : 'a';
@@ -368,7 +636,8 @@ async function handleApi(req, res, pathname) {
       createdAt: now,
       updatedAt: now,
       completedAt: null,
-      droppedAt: null
+      droppedAt: null,
+      deletedAt: null
     };
     room.tasks.push(task);
     touchRoom(room);
@@ -377,9 +646,36 @@ async function handleApi(req, res, pathname) {
     return;
   }
 
-  if (parts.length === 5 && parts[3] === 'tasks') {
+  if (
+    req.method === 'POST' &&
+    parts.length === 6 &&
+    parts[3] === 'tasks' &&
+    parts[5] === 'restore'
+  ) {
     const task = findTask(room, parts[4]);
     if (!task) {
+      fail(res, 404, '这条待办已经不在了');
+      return;
+    }
+    if (!task.deletedAt) {
+      fail(res, 409, '这条待办没有被删除');
+      return;
+    }
+    if (Date.now() - Date.parse(task.deletedAt) > UNDO_RESTORE_MS) {
+      fail(res, 410, '撤销时间已过');
+      return;
+    }
+    task.deletedAt = null;
+    task.updatedAt = nowIso();
+    touchRoom(room);
+    scheduleSave();
+    json(res, 200, { task, version: room.version, updatedAt: room.updatedAt });
+    return;
+  }
+
+  if (parts.length === 5 && parts[3] === 'tasks') {
+    const task = findTask(room, parts[4]);
+    if (!task || task.deletedAt) {
       fail(res, 404, '这条待办已经不在了');
       return;
     }
@@ -396,7 +692,7 @@ async function handleApi(req, res, pathname) {
       return;
     }
     if (req.method === 'DELETE') {
-      room.tasks = room.tasks.filter((item) => item.id !== task.id);
+      task.deletedAt = nowIso();
       touchRoom(room);
       scheduleSave();
       json(res, 200, { ok: true, version: room.version, updatedAt: room.updatedAt });
@@ -481,6 +777,7 @@ const server = http.createServer(async (req, res) => {
 
 async function main() {
   await loadStore();
+  purgeExpired();
   server.listen(PORT, HOST, () => {
     console.log(`Twofus · 两人份已启动：http://${HOST}:${PORT}`);
   });
