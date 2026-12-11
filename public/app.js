@@ -58,6 +58,16 @@
     ['Esc', '关闭弹窗 / 退出选择模式'],
     ['Cmd / Ctrl + Enter', '备注中快速新增、编辑弹窗中保存']
   ];
+  const BUILTIN_TEMPLATES = [
+    { id: 'shopping', name: '购物清单', tag: '购物', tasks: ['牛奶', '鸡蛋', '蔬菜', '水果', '日用品'] },
+    { id: 'housework', name: '周末家务', tag: '家务', tasks: ['拖地', '洗衣服', '整理桌面', '倒垃圾', '擦窗'] },
+    { id: 'travel', name: '旅行准备', tag: '旅行', tasks: ['身份证', '充电器', '洗漱包', '换洗衣物', '订票确认'] },
+    { id: 'study', name: '复习计划', tag: '学习', tasks: ['复习第一章', '做一套题', '整理错题', '背单词'] }
+  ];
+  const MAX_CUSTOM_TEMPLATES = 8;
+  const MAX_TEMPLATE_TASKS = 12;
+  const MAX_VOICE_RESTART = 2;
+  const templatesKey = (code) => `twotodo.templates.${code}`;
 
   const state = {
     code: null,
@@ -85,6 +95,7 @@
     pollTimer: null
   };
   const selectedIds = new Set();
+  const templateState = { selected: null, owner: null, busy: false };
 
   let els = {};
 
@@ -1353,6 +1364,172 @@
     els.noteToggle.setAttribute('aria-expanded', 'false');
   }
 
+  // ---------- 语音输入（Web Speech API 封装） ----------
+
+  const VOICE_ERROR_TEXT = {
+    unsupported: '当前浏览器不支持语音输入，请用 Chrome / Edge，或继续手动输入',
+    denied: '麦克风权限被拒绝，请在浏览器设置中允许后重试',
+    'no-speech': '没听清，可以再说一次',
+    network: '网络异常，语音识别需要联网，请检查后重试',
+    generic: '语音识别出错了，请重试'
+  };
+
+  // 懒加载：每次启动时再读取，便于验收脚本在点击前注入假 SpeechRecognition
+  function getSpeechRecognitionCtor() {
+    return window.SpeechRecognition || window.webkitSpeechRecognition || null;
+  }
+
+  function createVoiceInput({ inputEl, buttonEl, labelEl, statusEl, onError, onState }) {
+    let recognition = null;
+    let recording = false;
+    let manualStop = false;
+    let restartCount = 0;
+    let baseText = '';
+    let finalBuffer = '';
+    let rendering = false;
+
+    const joinParts = (...parts) => parts
+      .map((part) => String(part || '').trim())
+      .filter(Boolean)
+      .join(' ');
+
+    function renderValue(interim) {
+      rendering = true;
+      inputEl.value = joinParts(baseText, finalBuffer, interim);
+      rendering = false;
+    }
+
+    function setRecording(on) {
+      recording = on;
+      buttonEl.classList.toggle('recording', on);
+      buttonEl.setAttribute('aria-pressed', String(on));
+      if (labelEl) labelEl.textContent = on ? '停止' : '语音';
+      if (statusEl) statusEl.hidden = !on;
+      if (typeof onState === 'function') onState(on);
+    }
+
+    // 置灰但不禁用：禁用态无法点击，也就无法弹出「不支持」提示，且会挡住假实现注入后的验收
+    function markUnsupported() {
+      buttonEl.classList.add('is-unsupported');
+      buttonEl.title = '当前浏览器不支持语音输入';
+    }
+
+    function finish() {
+      if (!recording) return;
+      setRecording(false);
+      delete inputEl.dataset.interim;
+      renderValue('');
+      inputEl.focus({ preventScroll: true });
+      inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+
+    function buildRecognition() {
+      const instance = new (getSpeechRecognitionCtor())();
+      instance.lang = 'zh-CN';
+      instance.continuous = true;
+      instance.interimResults = true;
+      instance.onresult = (event) => {
+        let interim = '';
+        for (let i = event.resultIndex; i < event.results.length; i += 1) {
+          const result = event.results[i];
+          const transcript = result[0] ? result[0].transcript : '';
+          if (result.isFinal) finalBuffer = joinParts(finalBuffer, transcript);
+          else interim += transcript;
+        }
+        inputEl.dataset.interim = interim;
+        renderValue(interim);
+      };
+      instance.onerror = (event) => {
+        const code = event && event.error;
+        if (code === 'not-allowed' || code === 'service-not-allowed') {
+          manualStop = true;
+          onError('denied');
+        } else if (code === 'no-speech') {
+          onError('no-speech');
+        } else if (code === 'network') {
+          onError('network');
+        } else if (code === 'abort' || code === 'canceled') {
+          /* 主动停止引发的中断，不提示 */
+        } else {
+          onError('generic');
+        }
+      };
+      instance.onend = () => {
+        // 用户未手动停止时自动重启，最多 2 次，避免静默中断与死循环
+        if (!manualStop && restartCount < MAX_VOICE_RESTART) {
+          restartCount += 1;
+          try {
+            instance.start();
+            return;
+          } catch {
+            /* 重启失败则收尾，回到可重试状态 */
+          }
+        }
+        finish();
+      };
+      return instance;
+    }
+
+    function start() {
+      const Ctor = getSpeechRecognitionCtor();
+      if (!Ctor) {
+        markUnsupported();
+        onError('unsupported');
+        return;
+      }
+      buttonEl.classList.remove('is-unsupported');
+      buttonEl.removeAttribute('title');
+      manualStop = false;
+      restartCount = 0;
+      baseText = inputEl.value;
+      finalBuffer = '';
+      delete inputEl.dataset.interim;
+      recognition = buildRecognition();
+      try {
+        recognition.start();
+        setRecording(true);
+      } catch {
+        setRecording(false);
+        onError('generic');
+      }
+    }
+
+    function stop() {
+      manualStop = true;
+      if (recognition) {
+        try {
+          recognition.stop();
+          return;
+        } catch {
+          /* ignore，直接收尾 */
+        }
+      }
+      finish();
+    }
+
+    // 用户手动编辑后，后续语音结果追加到编辑后的文本末尾
+    inputEl.addEventListener('input', () => {
+      if (rendering || !recording) return;
+      baseText = inputEl.value;
+      finalBuffer = '';
+      delete inputEl.dataset.interim;
+    });
+
+    buttonEl.addEventListener('click', () => {
+      if (recording) stop();
+      else start();
+    });
+
+    if (!getSpeechRecognitionCtor()) markUnsupported();
+
+    return {
+      supported: () => Boolean(getSpeechRecognitionCtor()),
+      isRecording: () => recording,
+      start,
+      stop
+    };
+  }
+
   // ---------- 弹窗焦点管理 ----------
 
   const FOCUSABLE_SELECTOR = [
@@ -2232,9 +2409,198 @@
     deactivateModal(els.shortcutsModal);
   }
 
+  // ---------- 任务模板 ----------
+
+  function readCustomTemplates() {
+    if (!state.code) return [];
+    let list;
+    try {
+      list = JSON.parse(lsGet(templatesKey(state.code)) || '[]');
+    } catch {
+      return [];
+    }
+    if (!Array.isArray(list)) return [];
+    return list
+      .filter((item) => item && item.id && item.name && Array.isArray(item.tasks))
+      .slice(0, MAX_CUSTOM_TEMPLATES);
+  }
+
+  function writeCustomTemplates(list) {
+    if (!state.code) return;
+    lsSet(templatesKey(state.code), JSON.stringify(list.slice(0, MAX_CUSTOM_TEMPLATES)));
+  }
+
+  function allTemplates() {
+    return [
+      ...BUILTIN_TEMPLATES.map((item) => ({ ...item, custom: false })),
+      ...readCustomTemplates().map((item) => ({ ...item, custom: true }))
+    ];
+  }
+
+  function renderTemplateList() {
+    const selectedId = templateState.selected ? templateState.selected.id : null;
+    els.templateList.innerHTML = allTemplates()
+      .map((item) => {
+        const meta = item.custom
+          ? `自定义 · ${item.tasks.length} 条`
+          : `${item.tasks.length} 条 · #${item.tag}`;
+        const deleteBtn = item.custom
+          ? `<button class="template-delete" type="button" data-delete-template="${esc(item.id)}" aria-label="删除模板 ${esc(item.name)}">删除</button>`
+          : '';
+        return `
+          <div class="template-item${selectedId === item.id ? ' is-selected' : ''}">
+            <button class="template-pick" type="button" data-template-id="${esc(item.id)}" aria-pressed="${selectedId === item.id}">
+              <span class="template-name">${esc(item.name)}</span>
+              <span class="template-meta">${esc(meta)}</span>
+            </button>
+            ${deleteBtn}
+          </div>`;
+      })
+      .join('');
+  }
+
+  function renderTemplatePreview() {
+    const template = templateState.selected;
+    if (!template) {
+      els.templatePreview.hidden = true;
+      els.templatePreview.innerHTML = '';
+      els.templateConfirm.disabled = true;
+      return;
+    }
+    const owner = templateState.owner || state.newOwner || state.me || 'a';
+    templateState.owner = owner;
+    const tagText = template.tag ? `#${template.tag}` : '不加标签';
+    els.templatePreview.hidden = false;
+    els.templatePreview.innerHTML = `
+      <div class="template-preview-head">
+        <span class="template-preview-title">${esc(template.name)}</span>
+        <span class="template-preview-tag">${esc(tagText)}</span>
+      </div>
+      <p class="template-preview-label">归属</p>
+      <div class="owner-chips template-owner-chips" role="group" aria-label="选择这组任务的归属">
+        ${OWNERS.map((key) => `<button type="button" data-template-owner="${key}" aria-pressed="${owner === key}">${esc(ownerLabel(key))}</button>`).join('')}
+      </div>
+      <p class="template-preview-label">将添加 ${template.tasks.length} 条任务</p>
+      <ul class="template-task-list">
+        ${template.tasks.map((title) => `<li>${esc(title)}</li>`).join('')}
+      </ul>`;
+    els.templateConfirm.disabled = false;
+  }
+
+  function openTemplateModal() {
+    if (!state.room) return;
+    templateState.selected = null;
+    templateState.owner = state.newOwner || state.me || 'a';
+    templateState.busy = false;
+    els.templateConfirm.disabled = true;
+    els.templateConfirm.textContent = '添加这组任务';
+    els.templateSaveCurrent.disabled = false;
+    els.templatePreview.hidden = true;
+    els.templatePreview.innerHTML = '';
+    renderTemplateList();
+    els.templateModal.hidden = false;
+    activateModal(els.templateModal, { initialFocus: els.templateClose });
+  }
+
+  function closeTemplateModal() {
+    if (els.templateModal.hidden) return;
+    els.templateModal.hidden = true;
+    deactivateModal(els.templateModal);
+  }
+
+  function saveCurrentAsTemplate() {
+    if (!state.room) return;
+    if (readCustomTemplates().length >= MAX_CUSTOM_TEMPLATES) {
+      toast(`自定义模板最多 ${MAX_CUSTOM_TEMPLATES} 个，先删掉一些吧`);
+      return;
+    }
+    const titles = state.room.tasks
+      .filter((task) => !task.deletedAt && (task.status === 'todo' || task.status === 'doing'))
+      .slice(0, MAX_TEMPLATE_TASKS)
+      .map((task) => task.title);
+    if (!titles.length) {
+      toast('当前没有未完成任务，无法保存为模板');
+      return;
+    }
+    const inputName = window.prompt('模板名称', '我的模板');
+    if (inputName === null) return;
+    const name = inputName.trim() || '我的模板';
+    const list = readCustomTemplates();
+    list.push({
+      id: `custom-${Date.now()}`,
+      name: name.slice(0, 20),
+      tag: '',
+      tasks: titles,
+      custom: true
+    });
+    writeCustomTemplates(list);
+    renderTemplateList();
+    toast(`已保存模板「${name.slice(0, 20)}」，仅保存在这台设备`);
+  }
+
+  async function confirmTemplate() {
+    const template = templateState.selected;
+    if (!template || templateState.busy || !state.room) return;
+    templateState.busy = true;
+    els.templateConfirm.disabled = true;
+    els.templateSaveCurrent.disabled = true;
+    els.templateConfirm.textContent = '添加中…';
+    const owner = templateState.owner || state.newOwner || state.me;
+    let ok = 0;
+    let fail = 0;
+    let lastData = null;
+    for (const title of template.tasks) {
+      try {
+        const data = await api(`/api/rooms/${state.code}/tasks`, {
+          method: 'POST',
+          body: JSON.stringify({
+            title,
+            tag: template.tag || '',
+            owner,
+            createdBy: state.me,
+            dueAt: null
+          })
+        });
+        state.room.tasks.push(data.task);
+        lastData = data;
+        ok += 1;
+      } catch {
+        fail += 1;
+      }
+    }
+    if (lastData) {
+      state.room.version = lastData.version;
+      state.room.updatedAt = lastData.updatedAt;
+      state.syncAt = new Date();
+    }
+    templateState.busy = false;
+    renderDashboard();
+    renderFilterTags();
+    renderList();
+    updateSyncUI();
+    if (fail === 0) {
+      toast(`已添加 ${ok} 条`);
+      closeTemplateModal();
+    } else {
+      toast(`已添加 ${ok} 条，${fail} 条失败`);
+      els.templateConfirm.disabled = false;
+      els.templateConfirm.textContent = '添加这组任务';
+      els.templateSaveCurrent.disabled = false;
+      sync();
+    }
+  }
+
   // ---------- 事件 ----------
 
   function bindEvents() {
+    const voiceInput = createVoiceInput({
+      inputEl: els.newTitle,
+      buttonEl: els.voiceBtn,
+      labelEl: els.voiceLabel,
+      statusEl: els.voiceStatus,
+      onError: (kind) => toast(VOICE_ERROR_TEXT[kind] || VOICE_ERROR_TEXT.generic)
+    });
+
     els.createBtn.addEventListener('click', createRoom);
     [els.createA, els.createB].forEach((input) => {
       input.addEventListener('keydown', (event) => {
@@ -2296,6 +2662,46 @@
         addTask();
       }
     });
+
+    els.templateBtn.addEventListener('click', openTemplateModal);
+    els.templateClose.addEventListener('click', closeTemplateModal);
+    els.templateModal.addEventListener('click', (event) => {
+      if (event.target.dataset.close === 'template') closeTemplateModal();
+    });
+    els.templateList.addEventListener('click', (event) => {
+      const del = event.target.closest('[data-delete-template]');
+      if (del) {
+        event.stopPropagation();
+        const id = del.dataset.deleteTemplate;
+        const target = readCustomTemplates().find((item) => item.id === id);
+        if (!target) return;
+        if (!window.confirm(`删除模板「${target.name}」？`)) return;
+        writeCustomTemplates(readCustomTemplates().filter((item) => item.id !== id));
+        if (templateState.selected && templateState.selected.id === id) {
+          templateState.selected = null;
+          renderTemplatePreview();
+        }
+        renderTemplateList();
+        toast('已删除模板');
+        return;
+      }
+      const pick = event.target.closest('[data-template-id]');
+      if (!pick) return;
+      const found = allTemplates().find((item) => item.id === pick.dataset.templateId);
+      if (!found) return;
+      templateState.selected = found;
+      templateState.owner = state.newOwner || state.me || 'a';
+      renderTemplateList();
+      renderTemplatePreview();
+    });
+    els.templatePreview.addEventListener('click', (event) => {
+      const chip = event.target.closest('[data-template-owner]');
+      if (!chip) return;
+      templateState.owner = chip.dataset.templateOwner;
+      renderTemplatePreview();
+    });
+    els.templateSaveCurrent.addEventListener('click', saveCurrentAsTemplate);
+    els.templateConfirm.addEventListener('click', confirmTemplate);
 
     els.viewTabs.addEventListener('click', (event) => {
       const button = event.target.closest('[data-view]');
@@ -2695,12 +3101,17 @@
         if (top === els.confirmModal) { closeConfirm(); return; }
         if (top === els.bulkOwnerModal) { closeBulkOwner(); return; }
         if (top === els.shortcutsModal) { closeShortcuts(); return; }
+        if (top === els.templateModal) { closeTemplateModal(); return; }
         if (top === els.filterModal) { closeFilter(); return; }
         if (top === els.tourModal) { finishTour(); return; }
         if (top === els.editModal) { closeEdit(); return; }
         if (top === els.settingsModal) { closeSettings(); return; }
         if (state.selectMode) {
           exitSelectMode();
+          return;
+        }
+        if (voiceInput.isRecording()) {
+          voiceInput.stop();
           return;
         }
         return;
@@ -2785,6 +3196,16 @@
       ownerChips: $('#ownerChips'),
       addBtn: $('#addBtn'),
       quickPreview: $('#quickPreview'),
+      voiceBtn: $('#voiceBtn'),
+      voiceLabel: $('#voiceLabel'),
+      voiceStatus: $('#voiceStatus'),
+      templateBtn: $('#templateBtn'),
+      templateModal: $('#templateModal'),
+      templateClose: $('#templateClose'),
+      templateList: $('#templateList'),
+      templatePreview: $('#templatePreview'),
+      templateSaveCurrent: $('#templateSaveCurrent'),
+      templateConfirm: $('#templateConfirm'),
       selectBtn: $('#selectBtn'),
       viewTabs: $('#viewTabs'),
       searchInput: $('#searchInput'),

@@ -120,8 +120,30 @@
         <div class="quick-preview" id="quickPreview" hidden></div>
         <div class="add-toolbar">
           <div class="owner-chips" role="group" aria-label="选择新待办的归属" id="ownerChips"></div>
-          <button class="note-toggle" id="noteToggle" type="button" aria-expanded="false">+ 加备注</button>
+          <div class="toolbar-actions">
+            <button class="note-toggle" id="noteToggle" type="button" aria-expanded="false">+ 加备注</button>
+            <button class="icon-tool-btn" id="templateBtn" type="button" aria-label="打开任务模板">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="3" width="7" height="7" rx="1.5"></rect>
+                <rect x="14" y="3" width="7" height="7" rx="1.5"></rect>
+                <rect x="3" y="14" width="7" height="7" rx="1.5"></rect>
+                <rect x="14" y="14" width="7" height="7" rx="1.5"></rect>
+              </svg>
+              <span>模板</span>
+            </button>
+            <button class="icon-tool-btn voice-btn" id="voiceBtn" type="button" aria-label="语音输入" aria-pressed="false">
+              <svg class="voice-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="9" y="2" width="6" height="12" rx="3"></rect>
+                <path d="M5 10a7 7 0 0 0 14 0"></path>
+                <path d="M12 17v4"></path>
+              </svg>
+              <span class="voice-label" id="voiceLabel">语音</span>
+            </button>
+          </div>
         </div>
+        <p class="voice-status" id="voiceStatus" hidden role="status" aria-live="polite">
+          <span class="voice-status-dot" aria-hidden="true"></span>正在听… 再次点击或按 Esc 停止
+        </p>
         <textarea class="note-input" id="newNote" maxlength="200" rows="2" placeholder="补充一点细节（可选）" hidden></textarea>
         <button class="btn btn-primary add-btn" id="addBtn" type="button">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>
@@ -386,6 +408,23 @@
       <ul class="shortcut-list" id="shortcutList"></ul>
       <div class="modal-actions">
         <button class="btn btn-primary" id="shortcutsDone" type="button">知道了</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal" id="templateModal" hidden>
+    <div class="modal-backdrop" data-close="template"></div>
+    <div class="modal-card template-card" role="dialog" aria-modal="true" aria-labelledby="templateHeading">
+      <div class="modal-head">
+        <h2 id="templateHeading">任务模板</h2>
+        <button class="modal-close" id="templateClose" type="button" aria-label="关闭任务模板">×</button>
+      </div>
+      <div class="template-list" id="templateList"></div>
+      <div class="template-preview" id="templatePreview" hidden></div>
+      <p class="template-device-hint">自定义模板仅保存在这台设备，不会同步给对方。</p>
+      <div class="template-actions">
+        <button class="btn btn-secondary" id="templateSaveCurrent" type="button">把当前清单保存为模板</button>
+        <button class="btn btn-primary" id="templateConfirm" type="button" disabled>添加这组任务</button>
       </div>
     </div>
   </div>

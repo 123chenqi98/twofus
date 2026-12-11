@@ -2180,6 +2180,253 @@ body.bulk-open .app {
   text-align: right;
 }
 
+/* ---------- E3：语音输入与任务模板 ---------- */
+
+.add-toolbar {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+
+.toolbar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.icon-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: #fff;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.16s ease, color 0.16s ease, background 0.16s ease;
+}
+
+.icon-tool-btn svg {
+  width: 15px;
+  height: 15px;
+}
+
+.icon-tool-btn:hover {
+  border-color: rgba(47, 116, 91, 0.45);
+  color: var(--primary);
+}
+
+.icon-tool-btn.is-unsupported {
+  opacity: 0.45;
+}
+
+.voice-btn.recording {
+  border-color: rgba(180, 35, 24, 0.55);
+  color: #b42318;
+  background: rgba(180, 35, 24, 0.06);
+  animation: voice-pulse 1.4s ease-in-out infinite;
+}
+
+.voice-btn.recording .voice-icon {
+  animation: voice-mic 1.4s ease-in-out infinite;
+}
+
+@keyframes voice-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(180, 35, 24, 0.28);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(180, 35, 24, 0);
+  }
+}
+
+@keyframes voice-mic {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.12);
+  }
+}
+
+.voice-status {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: #b42318;
+}
+
+.voice-status-dot {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #b42318;
+  animation: voice-blink 1.2s ease-in-out infinite;
+}
+
+@keyframes voice-blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.25;
+  }
+}
+
+.template-card {
+  width: min(440px, 100%);
+}
+
+.template-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.template-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px 4px 4px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #fff;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.template-item.is-selected {
+  border-color: rgba(47, 116, 91, 0.55);
+  background: rgba(47, 116, 91, 0.05);
+}
+
+.template-pick {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  border-radius: 8px;
+}
+
+.template-name {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--fg);
+}
+
+.template-meta {
+  flex: 0 0 auto;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.template-delete {
+  flex: 0 0 auto;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.template-delete:hover {
+  background: rgba(180, 35, 24, 0.08);
+  color: #b42318;
+}
+
+.template-preview {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--muted-bg);
+}
+
+.template-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.template-preview-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.template-preview-tag {
+  flex: 0 0 auto;
+  font-size: 12px;
+  color: var(--primary);
+  background: rgba(47, 116, 91, 0.1);
+  border-radius: 999px;
+  padding: 2px 10px;
+}
+
+.template-preview-label {
+  margin: 10px 0 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.template-task-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+  max-height: 168px;
+  overflow: auto;
+}
+
+.template-task-list li {
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: #fff;
+  border: 1px solid var(--border);
+  font-size: 13px;
+  color: var(--fg);
+}
+
+.template-device-hint {
+  margin: 12px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.template-actions {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.template-actions .btn {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
 /* ---------- 动画 ---------- */
 
 @keyframes rise {
