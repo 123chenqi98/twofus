@@ -41,6 +41,7 @@
     editingId: null,
     editDraft: null,
     menuTaskId: null,
+    menuAnchor: null,
     confirmTaskId: null,
     toastTimer: null,
     searchTimer: null,
@@ -632,7 +633,7 @@
           ${task.note ? `<p class="task-note">${esc(task.note)}</p>` : ''}
           <div class="task-meta">${meta.join('')}</div>
         </div>
-        <button class="task-more" type="button" data-action="menu" aria-label="更多操作：${esc(task.title)}" aria-haspopup="menu">
+        <button class="task-more" type="button" data-action="menu" aria-label="更多操作：${esc(task.title)}" aria-haspopup="menu" aria-expanded="false">
           <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"></circle><circle cx="12" cy="12" r="1.6"></circle><circle cx="19" cy="12" r="1.6"></circle></svg>
         </button>
       </article>
@@ -653,12 +654,34 @@
     els.refreshBtn.classList.toggle('error', mode === 'error');
   }
 
+  function showSyncBanner(kind) {
+    els.syncBannerText.textContent = kind === 'offline'
+      ? '网络已断开，当前显示的是上次同步的内容。'
+      : '同步失败，数据可能不是最新。';
+    els.syncBanner.hidden = false;
+  }
+
+  function hideSyncBanner() {
+    els.syncBanner.hidden = true;
+  }
+
   async function sync(manual = false) {
     if (!state.code || state.syncing) return;
     state.syncing = true;
     updateSyncUI('syncing');
     try {
-      const data = await api(`/api/rooms/${state.code}`);
+      const v = state.room && state.room.version;
+      const path = v
+        ? `/api/rooms/${state.code}?v=${encodeURIComponent(v)}`
+        : `/api/rooms/${state.code}`;
+      const data = await api(path);
+      if (data.unchanged) {
+        state.syncAt = new Date();
+        hideSyncBanner();
+        updateSyncUI('ok');
+        if (manual) toast('已是最新');
+        return;
+      }
       state.room = data.room;
       state.syncAt = new Date();
       syncSpaceMeta(data.room);
@@ -666,12 +689,16 @@
         closeEdit();
       }
       renderMain();
+      hideSyncBanner();
       updateSyncUI('ok');
     } catch (error) {
-      if (error.status === 404 || error.status === 410) {
-        roomLost(error.message);
+      if (error.status === 404) {
+        roomLost('清单不存在或已失效');
+      } else if (error.status === 410) {
+        roomLost('这个空间已注销');
       } else {
         updateSyncUI('error');
+        showSyncBanner(navigator.onLine === false ? 'offline' : 'error');
         if (manual) toast(error.message);
       }
     } finally {
@@ -693,12 +720,25 @@
 
   function roomLost(message) {
     const code = state.code;
-    toast(message || '清单不存在或已失效');
-    if (code) removeSpace(code);
+    const text = message || '清单不存在或已失效';
+    [els.editModal, els.inviteModal, els.confirmModal, els.settingsModal, els.roomDeleteModal]
+      .forEach((modal) => {
+        if (modal && !modal.hidden) {
+          modal.hidden = true;
+          deactivateModal(modal);
+        }
+      });
+    closeMenu();
+    hideSyncBanner();
+    toast(text);
+    if (code) {
+      removeSpace(code);
+      lsRemove(meKey(code));
+    }
     lsRemove(STORAGE_LAST);
     resetRoomState();
     history.replaceState(null, '', location.pathname);
-    showCreate(message || '清单不存在或已失效，请重新创建或加入。');
+    showCreate(`${text}，请重新创建或加入。`);
   }
 
   function startPolling() {
@@ -857,7 +897,11 @@
       Object.assign(task, before);
       renderDashboard();
       renderList();
-      toast(error.message);
+      if (error.status === 404) {
+        toast('这条待办已被对方删除，已为你刷新');
+      } else {
+        toast(error.message);
+      }
       sync();
       return false;
     }
@@ -921,17 +965,96 @@
     els.noteToggle.setAttribute('aria-expanded', 'false');
   }
 
+  // ---------- 弹窗焦点管理 ----------
+
+  const FOCUSABLE_SELECTOR = [
+    'input:not([type=hidden]):not([disabled])',
+    'button:not([disabled])',
+    '[href]',
+    '[tabindex]:not([tabindex="-1"])'
+  ].join(',');
+
+  const modalStack = [];
+
+  function isFocusableVisible(el) {
+    if (!el || el.disabled || el.hidden) return false;
+    if (el.getAttribute('tabindex') === '-1') return false;
+    return el.offsetParent !== null || el.getClientRects().length > 0;
+  }
+
+  function modalFocusable(modal) {
+    const card = modal.querySelector('.modal-card') || modal;
+    return $$(FOCUSABLE_SELECTOR, card).filter(isFocusableVisible);
+  }
+
+  function activateModal(modal, { initialFocus } = {}) {
+    modal._lastFocus = document.activeElement;
+    if (!modalStack.includes(modal)) modalStack.push(modal);
+
+    modal._onKeyDown = (event) => {
+      if (modalStack[modalStack.length - 1] !== modal) return;
+      if (event.key !== 'Tab') return;
+      const items = modalFocusable(modal);
+      if (!items.length) {
+        event.preventDefault();
+        return;
+      }
+      const first = items[0];
+      const last = items[items.length - 1];
+      const active = document.activeElement;
+      if (event.shiftKey) {
+        if (active === first || !modal.contains(active)) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (active === last || !modal.contains(active)) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    modal.addEventListener('keydown', modal._onKeyDown);
+
+    // 强制一次布局，确保刚取消 hidden 的弹窗内元素已可聚焦；不依赖可能被节流的 rAF
+    void modal.offsetHeight;
+    const target = isFocusableVisible(initialFocus)
+      ? initialFocus
+      : modalFocusable(modal)[0];
+    if (target) target.focus({ preventScroll: true });
+  }
+
+  function deactivateModal(modal) {
+    if (modal._onKeyDown) {
+      modal.removeEventListener('keydown', modal._onKeyDown);
+      modal._onKeyDown = null;
+    }
+    const index = modalStack.indexOf(modal);
+    if (index >= 0) modalStack.splice(index, 1);
+    const last = modal._lastFocus;
+    modal._lastFocus = null;
+    if (last && document.contains(last) && isFocusableVisible(last)) {
+      last.focus({ preventScroll: true });
+    }
+  }
+
   // ---------- 菜单 ----------
 
   function closeMenu() {
+    if (els.taskMenu.hidden) return;
     els.taskMenu.hidden = true;
     state.menuTaskId = null;
+    const anchor = state.menuAnchor;
+    state.menuAnchor = null;
+    if (anchor) {
+      anchor.setAttribute('aria-expanded', 'false');
+      if (document.contains(anchor)) anchor.focus({ preventScroll: true });
+    }
   }
 
   function openMenu(id, anchor) {
     const task = findTask(id);
     if (!task) return;
     state.menuTaskId = id;
+    state.menuAnchor = anchor;
     const items = [['edit', '编辑', '']];
     if (task.status !== 'doing') items.push(['doing', '标记进行中', '']);
     if (task.status !== 'todo') items.push(['todo', '标记待办', '']);
@@ -952,6 +1075,9 @@
     }
     els.taskMenu.style.left = `${left}px`;
     els.taskMenu.style.top = `${Math.max(8, top)}px`;
+    anchor.setAttribute('aria-expanded', 'true');
+    const firstItem = els.taskMenu.querySelector('button');
+    if (firstItem) firstItem.focus();
   }
 
   // ---------- 编辑弹窗 ----------
@@ -975,14 +1101,13 @@
     els.editNoteInput.value = task.note || '';
     renderEditChips();
     els.editModal.hidden = false;
-    setTimeout(() => {
-      els.editTitleInput.focus();
-      els.editTitleInput.select();
-    }, 30);
+    activateModal(els.editModal, { initialFocus: els.editTitleInput });
+    requestAnimationFrame(() => els.editTitleInput.select());
   }
 
   function closeEdit() {
     els.editModal.hidden = true;
+    deactivateModal(els.editModal);
     state.editingId = null;
     state.editDraft = null;
   }
@@ -1024,10 +1149,12 @@
     els.inviteLink.value = inviteLink();
     els.inviteCode.textContent = state.code;
     els.inviteModal.hidden = false;
+    activateModal(els.inviteModal, { initialFocus: els.inviteLink });
   }
 
   function closeInvite() {
     els.inviteModal.hidden = true;
+    deactivateModal(els.inviteModal);
   }
 
   // ---------- 通用确认 ----------
@@ -1041,10 +1168,12 @@
     els.confirmDesc.textContent = text;
     els.confirmOk.textContent = okText;
     els.confirmModal.hidden = false;
+    activateModal(els.confirmModal, { initialFocus: els.confirmCancel });
   }
 
   function closeConfirm() {
     els.confirmModal.hidden = true;
+    deactivateModal(els.confirmModal);
     state.confirmTaskId = null;
     confirmAction = null;
   }
@@ -1064,10 +1193,12 @@
     fillSettings();
     renderSwitchSpaces();
     els.settingsModal.hidden = false;
+    activateModal(els.settingsModal, { initialFocus: els.settingsClose });
   }
 
   function closeSettings() {
     els.settingsModal.hidden = true;
+    deactivateModal(els.settingsModal);
   }
 
   function fillSettings() {
@@ -1254,11 +1385,12 @@
     els.deleteConfirmError.hidden = true;
     els.deleteConfirmBtn.disabled = true;
     els.roomDeleteModal.hidden = false;
-    setTimeout(() => els.deleteConfirmInput.focus(), 30);
+    activateModal(els.roomDeleteModal, { initialFocus: els.deleteConfirmInput });
   }
 
   function closeRoomDelete() {
     els.roomDeleteModal.hidden = true;
+    deactivateModal(els.roomDeleteModal);
   }
 
   async function confirmDeleteRoom() {
@@ -1451,8 +1583,27 @@
       else if (action === 'delete') removeTask(id);
       else patchTask(id, { status: action });
     });
+    els.taskMenu.addEventListener('keydown', (event) => {
+      const buttons = $$('button', els.taskMenu);
+      if (!buttons.length) return;
+      const current = buttons.indexOf(document.activeElement);
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        buttons[(current + 1) % buttons.length].focus();
+      } else if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        buttons[(current <= 0 ? buttons.length - 1 : current - 1)].focus();
+      } else if (event.key === 'Home') {
+        event.preventDefault();
+        buttons[0].focus();
+      } else if (event.key === 'End') {
+        event.preventDefault();
+        buttons[buttons.length - 1].focus();
+      }
+    });
 
     els.refreshBtn.addEventListener('click', () => sync(true));
+    els.syncRetryBtn.addEventListener('click', () => sync(true));
     els.settingsBtn.addEventListener('click', openSettings);
     els.copyCodeBtn.addEventListener('click', () => copyText(inviteLink()));
     els.copyInviteBtn.addEventListener('click', () => copyText(inviteLink()));
@@ -1567,21 +1718,18 @@
     });
 
     document.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape') {
+      if (event.key !== 'Escape') return;
+      closePopover();
+      if (!els.taskMenu.hidden) {
         closeMenu();
-        closePopover();
-        if (!els.roomDeleteModal.hidden) {
-          closeRoomDelete();
-          return;
-        }
-        if (!els.settingsModal.hidden) {
-          closeSettings();
-          return;
-        }
-        if (!els.inviteModal.hidden) closeInvite();
-        if (!els.confirmModal.hidden) closeConfirm();
-        if (!els.editModal.hidden) closeEdit();
+        return;
       }
+      const top = modalStack[modalStack.length - 1];
+      if (top === els.roomDeleteModal) closeRoomDelete();
+      else if (top === els.confirmModal) closeConfirm();
+      else if (top === els.inviteModal) closeInvite();
+      else if (top === els.editModal) closeEdit();
+      else if (top === els.settingsModal) closeSettings();
     });
 
     window.addEventListener('resize', () => {
@@ -1596,7 +1744,11 @@
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) sync();
     });
-    window.addEventListener('online', () => sync());
+    window.addEventListener('online', () => {
+      hideSyncBanner();
+      sync();
+    });
+    window.addEventListener('offline', () => showSyncBanner('offline'));
   }
 
   function cacheEls() {
@@ -1621,6 +1773,9 @@
       spaceName: $('#spaceName'),
       syncText: $('#syncText'),
       refreshBtn: $('#refreshBtn'),
+      syncBanner: $('#syncBanner'),
+      syncBannerText: $('#syncBannerText'),
+      syncRetryBtn: $('#syncRetryBtn'),
       settingsBtn: $('#settingsBtn'),
       spacesCard: $('#spacesCard'),
       spacesList: $('#spacesList'),

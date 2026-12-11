@@ -262,6 +262,38 @@ button {
   color: #b42318;
 }
 
+.sync-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 14px;
+  padding: 9px 12px;
+  border: 1px solid rgba(180, 35, 24, 0.22);
+  border-radius: 10px;
+  background: var(--muted-bg);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--fg);
+  animation: rise 0.25s ease both;
+}
+
+.sync-banner span {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.sync-banner .link-btn {
+  flex: 0 0 auto;
+  color: #b42318;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.sync-area .link-btn {
+  white-space: nowrap;
+}
+
 /* ---------- 今日看板 ---------- */
 
 .dashboard {
