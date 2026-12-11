@@ -5,7 +5,10 @@
   const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
 
   const STORAGE_LAST = 'twotodo.lastRoom';
+  const STORAGE_SPACES = 'twotodo.spaces';
+  const MAX_SPACES = 20;
   const meKey = (code) => `twotodo.me.${code}`;
+  const ownerKey = (code) => `twotodo.owner.${code}`;
   const WEEK = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
   const STATUS_LABEL = { todo: '待办', doing: '进行中', done: '已完成', dropped: '已放弃' };
   const STATUS_RANK = { todo: 0, doing: 1, done: 2, dropped: 3 };
@@ -77,6 +80,22 @@
   function todayText() {
     const d = new Date();
     return `${d.getMonth() + 1}月${d.getDate()}日 ${WEEK[d.getDay()]}`;
+  }
+
+  function spaceTimeText(value) {
+    const d = new Date(value);
+    if (dayKeyOf(d) === todayKey()) return `今天 ${clockOf(d)}`;
+    const yesterday = new Date();
+    yesterday.setDate(yesterday.getDate() - 1);
+    if (dayKeyOf(d) === dayKeyOf(yesterday)) return `昨天 ${clockOf(d)}`;
+    const now = new Date();
+    if (d.getFullYear() === now.getFullYear()) return `${d.getMonth() + 1}月${d.getDate()}日`;
+    return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
+  }
+
+  function fullDateText(value) {
+    const d = new Date(value);
+    return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
   }
 
   function groupText(key) {
@@ -158,6 +177,46 @@
     }
   }
 
+  // ---------- 本机空间列表 ----------
+
+  function readSpaces() {
+    let list;
+    try {
+      list = JSON.parse(lsGet(STORAGE_SPACES) || '[]');
+    } catch {
+      return [];
+    }
+    if (!Array.isArray(list)) return [];
+    return list.filter((item) => item && item.code);
+  }
+
+  function writeSpaces(list) {
+    list.sort((x, y) => (y.lastUsedAt || 0) - (x.lastUsedAt || 0));
+    lsSet(STORAGE_SPACES, JSON.stringify(list.slice(0, MAX_SPACES)));
+  }
+
+  function upsertSpace(room) {
+    if (!room || !room.code) return;
+    const list = readSpaces().filter((item) => item.code !== room.code);
+    list.unshift({
+      code: room.code,
+      name: room.name || '',
+      names: room.names || { a: '', b: '' },
+      lastUsedAt: Date.now()
+    });
+    writeSpaces(list);
+    renderSpaces();
+  }
+
+  function removeSpace(code) {
+    writeSpaces(readSpaces().filter((item) => item.code !== code));
+    renderSpaces();
+  }
+
+  function spaceDisplayName(item) {
+    return item.name || `${item.names.a} & ${item.names.b}`;
+  }
+
   async function copyText(text) {    try {
       await navigator.clipboard.writeText(text);
       toast('已复制');
@@ -194,6 +253,7 @@
 
   function showCreate(errorMessage) {
     show('create');
+    renderSpaces();
     if (errorMessage) {
       els.joinError.textContent = errorMessage;
       els.joinError.hidden = false;
@@ -201,6 +261,41 @@
       els.joinError.hidden = true;
     }
     setTimeout(() => els.createA.focus(), 50);
+  }
+
+  function renderSpaces() {
+    if (!els.spacesList) return;
+    const list = readSpaces();
+    if (!list.length) {
+      els.spacesCard.hidden = true;
+      els.spacesList.innerHTML = '';
+      return;
+    }
+    els.spacesCard.hidden = false;
+    els.spacesList.innerHTML = list
+      .map((item) => {
+        const isCurrent = item.code === state.code;
+        return `
+          <div class="space-row${isCurrent ? ' current' : ''}">
+            <div class="space-info">
+              <div class="space-name-line">
+                <span class="space-name" title="${esc(spaceDisplayName(item))}">${esc(spaceDisplayName(item))}</span>
+                ${isCurrent ? '<span class="space-tag">当前</span>' : ''}
+              </div>
+              <div class="space-meta">
+                <span>${esc(item.names.a)} 与 ${esc(item.names.b)}</span>
+                <span>清单码 ${esc(item.code)}</span>
+                <span>${esc(spaceTimeText(item.lastUsedAt))}</span>
+              </div>
+            </div>
+            <div class="space-actions">
+              <button class="btn btn-secondary btn-sm" type="button" data-space-enter="${esc(item.code)}">进入</button>
+              <button class="link-btn space-remove" type="button" data-space-remove="${esc(item.code)}">移出</button>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
   }
 
   function showIdentity(room) {
@@ -226,6 +321,7 @@
     state.newOwner = me || 'a';
     lsSet(STORAGE_LAST, room.code);
     if (me) lsSet(meKey(room.code), me);
+    upsertSpace(room);
     history.replaceState(null, '', `${location.pathname}?r=${encodeURIComponent(room.code)}`);
     if (me) {
       show('main');
@@ -236,11 +332,20 @@
     }
   }
 
+  function resetRoomState() {
+    state.code = null;
+    state.room = null;
+    state.me = null;
+    state.newOwner = null;
+    document.title = 'Twofus · 两人份';
+  }
+
   // ---------- 渲染 ----------
 
   function renderMain() {
     if (!state.room || !state.me) return;
     document.title = `${state.room.names.a} & ${state.room.names.b} · Twofus`;
+    els.spaceName.textContent = state.room.name || `${state.room.names.a} & ${state.room.names.b}`;
     els.usingName.textContent = personName(state.me);
     els.addAsName.textContent = personName(state.me);
     els.roomCode.textContent = state.code;
@@ -481,14 +586,15 @@
       const data = await api(`/api/rooms/${state.code}`);
       state.room = data.room;
       state.syncAt = new Date();
+      syncSpaceMeta(data.room);
       if (state.editingId && !state.room.tasks.some((task) => task.id === state.editingId)) {
         closeEdit();
       }
       renderMain();
       updateSyncUI('ok');
     } catch (error) {
-      if (error.status === 404) {
-        roomLost();
+      if (error.status === 404 || error.status === 410) {
+        roomLost(error.message);
       } else {
         updateSyncUI('error');
         if (manual) toast(error.message);
@@ -498,14 +604,26 @@
     }
   }
 
-  function roomLost() {
-    toast('清单不存在或已失效');
+  function syncSpaceMeta(room) {
+    const stored = readSpaces().find((item) => item.code === room.code);
+    if (
+      !stored ||
+      stored.name !== room.name ||
+      stored.names.a !== room.names.a ||
+      stored.names.b !== room.names.b
+    ) {
+      upsertSpace(room);
+    }
+  }
+
+  function roomLost(message) {
+    const code = state.code;
+    toast(message || '清单不存在或已失效');
+    if (code) removeSpace(code);
     lsRemove(STORAGE_LAST);
-    state.code = null;
-    state.room = null;
-    state.me = null;
+    resetRoomState();
     history.replaceState(null, '', location.pathname);
-    showCreate('清单不存在或已失效，请重新创建或加入。');
+    showCreate(message || '清单不存在或已失效，请重新创建或加入。');
   }
 
   function startPolling() {
@@ -539,6 +657,7 @@
         method: 'POST',
         body: JSON.stringify({ nameA, nameB })
       });
+      if (data.ownerToken) lsSet(ownerKey(data.room.code), data.ownerToken);
       state.syncAt = new Date();
       applyRoom(data.room, 'a');
     } catch (error) {
@@ -582,9 +701,11 @@
       state.syncAt = new Date();
       applyRoom(data.room, me);
     } catch (error) {
-      if (error.status === 404) {
+      if (error.status === 404 || error.status === 410) {
+        removeSpace(code);
         lsRemove(STORAGE_LAST);
-        showCreate('这个邀请码不存在或已失效。');
+        history.replaceState(null, '', location.pathname);
+        showCreate(error.message || '这个邀请码不存在或已失效。');
       } else {
         showCreate();
         toast(error.message);
@@ -803,16 +924,278 @@
     els.inviteModal.hidden = true;
   }
 
-  // ---------- 删除确认 ----------
+  // ---------- 通用确认 ----------
+
+  let confirmAction = null;
+
+  function askConfirm({ title, text, okText = '确认', onOk }) {
+    state.confirmTaskId = null;
+    confirmAction = typeof onOk === 'function' ? onOk : null;
+    els.confirmText.textContent = title;
+    els.confirmDesc.textContent = text;
+    els.confirmOk.textContent = okText;
+    els.confirmModal.hidden = false;
+  }
 
   function openConfirm(id) {
     state.confirmTaskId = id;
+    confirmAction = async () => {
+      if (id) await removeTask(id);
+    };
+    els.confirmText.textContent = '删除这条待办？';
+    els.confirmDesc.textContent = '删除后就找不回来了。';
+    els.confirmOk.textContent = '删除';
     els.confirmModal.hidden = false;
   }
 
   function closeConfirm() {
     els.confirmModal.hidden = true;
     state.confirmTaskId = null;
+    confirmAction = null;
+  }
+
+  // ---------- 空间设置 ----------
+
+  function roleBadgeText() {
+    const room = state.room;
+    if (!room) return '';
+    if (lsGet(ownerKey(room.code))) return '创建者';
+    if (room.hasOwner === false) return '旧空间 · 成员';
+    return '成员';
+  }
+
+  function openSettings() {
+    if (!state.room) return;
+    fillSettings();
+    renderSwitchSpaces();
+    els.settingsModal.hidden = false;
+  }
+
+  function closeSettings() {
+    els.settingsModal.hidden = true;
+  }
+
+  function fillSettings() {
+    const room = state.room;
+    if (!room) return;
+    els.settingsRoomName.textContent = room.name || `${room.names.a} & ${room.names.b}`;
+    els.settingsRoleBadge.textContent = roleBadgeText();
+    const activeCount = room.tasks.filter((task) => task.status === 'todo' || task.status === 'doing').length;
+    const doneCount = room.tasks.filter((task) => task.status === 'done').length;
+    els.settingsOverviewMeta.textContent = `创建于 ${fullDateText(room.createdAt)} · 当前待办 ${activeCount} 条 · 已完成 ${doneCount} 条`;
+    els.settingsName.value = room.name || '';
+    els.settingsNameA.value = room.names.a;
+    els.settingsNameB.value = room.names.b;
+    els.settingsInviteLink.value = inviteLink();
+    els.settingsCode.textContent = room.code;
+    els.roomNameError.hidden = true;
+    els.memberNamesError.hidden = true;
+    els.deleteError.hidden = true;
+    if (room.hasOwner === true && !lsGet(ownerKey(room.code))) {
+      els.deleteRoomBtn.disabled = true;
+      els.deleteRoomBtn.textContent = '仅创建者可注销这个空间';
+    } else {
+      els.deleteRoomBtn.disabled = false;
+      els.deleteRoomBtn.textContent = '注销这个空间';
+    }
+    refreshSettingsButtons();
+  }
+
+  function refreshSettingsButtons() {
+    const room = state.room;
+    if (!room) return;
+    const name = els.settingsName.value.trim();
+    els.saveRoomName.disabled = !name || name === room.name;
+    const a = els.settingsNameA.value.trim();
+    const b = els.settingsNameB.value.trim();
+    const sameAsNow = a === room.names.a && b === room.names.b;
+    els.saveMemberNames.disabled = !a || !b || a === b || sameAsNow;
+  }
+
+  function renderSwitchSpaces() {
+    const others = readSpaces().filter((item) => item.code !== state.code);
+    if (!others.length) {
+      els.switchSpacesList.innerHTML = '<p class="settings-hint">暂无其他空间。</p>';
+      return;
+    }
+    els.switchSpacesList.innerHTML = others
+      .map((item) => `
+        <div class="switch-space-row">
+          <div class="switch-space-info">
+            <span class="space-name" title="${esc(spaceDisplayName(item))}">${esc(spaceDisplayName(item))}</span>
+            <span class="switch-space-meta">${esc(item.names.a)} 与 ${esc(item.names.b)} · ${esc(item.code)}</span>
+          </div>
+          <button class="btn btn-secondary btn-sm" type="button" data-switch-space="${esc(item.code)}">切换</button>
+        </div>
+      `)
+      .join('');
+  }
+
+  function showSettingsError(el, message) {
+    el.textContent = message;
+    el.hidden = false;
+  }
+
+  async function saveRoomName() {
+    if (!state.room) return;
+    const name = els.settingsName.value.trim();
+    els.roomNameError.hidden = true;
+    if (!name) {
+      showSettingsError(els.roomNameError, '空间名称不能为空。');
+      return;
+    }
+    if (name === state.room.name) return;
+    const original = els.saveRoomName.textContent;
+    els.saveRoomName.disabled = true;
+    els.saveRoomName.textContent = '保存中…';
+    try {
+      const data = await api(`/api/rooms/${state.code}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ name })
+      });
+      state.room = data.room;
+      state.syncAt = new Date();
+      upsertSpace(data.room);
+      renderMain();
+      fillSettings();
+      toast('空间名称已更新');
+    } catch (error) {
+      showSettingsError(els.roomNameError, error.message);
+      els.saveRoomName.disabled = false;
+    } finally {
+      els.saveRoomName.textContent = original;
+    }
+  }
+
+  async function saveMemberNames() {
+    if (!state.room) return;
+    const a = els.settingsNameA.value.trim();
+    const b = els.settingsNameB.value.trim();
+    els.memberNamesError.hidden = true;
+    if (!a || !b) {
+      showSettingsError(els.memberNamesError, '请把两个名字都填上。');
+      return;
+    }
+    if (a === b) {
+      showSettingsError(els.memberNamesError, '两个人的名字要不一样。');
+      return;
+    }
+    if (a === state.room.names.a && b === state.room.names.b) return;
+    const original = els.saveMemberNames.textContent;
+    els.saveMemberNames.disabled = true;
+    els.saveMemberNames.textContent = '保存中…';
+    try {
+      const data = await api(`/api/rooms/${state.code}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ names: { a, b } })
+      });
+      state.room = data.room;
+      state.syncAt = new Date();
+      upsertSpace(data.room);
+      renderMain();
+      fillSettings();
+      toast('成员名字已更新');
+    } catch (error) {
+      showSettingsError(els.memberNamesError, error.message);
+      els.saveMemberNames.disabled = false;
+    } finally {
+      els.saveMemberNames.textContent = original;
+    }
+  }
+
+  function exportRoom() {
+    if (!state.code) return;
+    location.assign(`/api/rooms/${state.code}/export`);
+  }
+
+  function clearDoneTasks() {
+    askConfirm({
+      title: '清空已完成 / 已放弃？',
+      text: '将清空这个空间里所有已完成和已放弃的待办，此操作不可撤销。',
+      okText: '清空',
+      onOk: async () => {
+        try {
+          const data = await api(`/api/rooms/${state.code}/tasks/clear`, {
+            method: 'POST',
+            body: JSON.stringify({ statuses: ['done', 'dropped'] })
+          });
+          state.room = data.room;
+          state.syncAt = new Date();
+          upsertSpace(data.room);
+          renderMain();
+          if (!els.settingsModal.hidden) fillSettings();
+          toast(`已清理 ${data.removed} 条`);
+        } catch (error) {
+          toast(error.message);
+        }
+      }
+    });
+  }
+
+  function leaveRoom() {
+    const code = state.code;
+    if (!code) return;
+    askConfirm({
+      title: '离开这个空间？',
+      text: '离开后这台设备不再自动打开该空间；空间和待办仍保留，对方不受影响。之后可用邀请码重新加入。',
+      okText: '离开',
+      onOk: () => {
+        closeSettings();
+        removeSpace(code);
+        lsRemove(meKey(code));
+        if (lsGet(STORAGE_LAST) === code) lsRemove(STORAGE_LAST);
+        resetRoomState();
+        history.replaceState(null, '', location.pathname);
+        showCreate();
+        toast('已从本机移出，空间数据仍保留');
+      }
+    });
+  }
+
+  function openRoomDelete() {
+    if (!state.room || els.deleteRoomBtn.disabled) return;
+    els.deleteCodeHint.textContent = state.code;
+    els.deleteConfirmInput.value = '';
+    els.deleteConfirmError.hidden = true;
+    els.deleteConfirmBtn.disabled = true;
+    els.roomDeleteModal.hidden = false;
+    setTimeout(() => els.deleteConfirmInput.focus(), 30);
+  }
+
+  function closeRoomDelete() {
+    els.roomDeleteModal.hidden = true;
+  }
+
+  async function confirmDeleteRoom() {
+    const code = state.code;
+    if (!code || els.deleteConfirmBtn.disabled) return;
+    const confirmCode = els.deleteConfirmInput.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const payload = { confirmCode };
+    const token = lsGet(ownerKey(code));
+    if (token) payload.ownerToken = token;
+    const original = els.deleteConfirmBtn.textContent;
+    els.deleteConfirmBtn.disabled = true;
+    els.deleteConfirmBtn.textContent = '注销中…';
+    try {
+      await api(`/api/rooms/${code}`, {
+        method: 'DELETE',
+        body: JSON.stringify(payload)
+      });
+      closeRoomDelete();
+      closeSettings();
+      removeSpace(code);
+      lsRemove(ownerKey(code));
+      lsRemove(meKey(code));
+      if (lsGet(STORAGE_LAST) === code) lsRemove(STORAGE_LAST);
+      resetRoomState();
+      history.replaceState(null, '', location.pathname);
+      showCreate();
+      toast('空间已注销');
+    } catch (error) {
+      showSettingsError(els.deleteConfirmError, error.message);
+      els.deleteConfirmBtn.textContent = original;
+      els.deleteConfirmBtn.disabled = false;
+    }
   }
 
   // ---------- 连续天数提示 ----------
@@ -968,13 +1351,66 @@
     });
 
     els.refreshBtn.addEventListener('click', () => sync(true));
-    els.inviteBtn.addEventListener('click', openInvite);
+    els.settingsBtn.addEventListener('click', openSettings);
     els.copyCodeBtn.addEventListener('click', () => copyText(inviteLink()));
     els.copyInviteBtn.addEventListener('click', () => copyText(inviteLink()));
     els.inviteClose.addEventListener('click', closeInvite);
     els.inviteModal.addEventListener('click', (event) => {
       if (event.target.dataset.close === 'invite') closeInvite();
     });
+
+    els.spacesList.addEventListener('click', (event) => {
+      const enter = event.target.closest('[data-space-enter]');
+      const remove = event.target.closest('[data-space-remove]');
+      if (enter) {
+        loadRoom(enter.dataset.spaceEnter);
+        return;
+      }
+      if (remove) {
+        const code = remove.dataset.spaceRemove;
+        removeSpace(code);
+        if (lsGet(STORAGE_LAST) === code) lsRemove(STORAGE_LAST);
+        toast('已从本机移出，空间数据仍保留');
+      }
+    });
+
+    els.settingsClose.addEventListener('click', closeSettings);
+    els.settingsModal.addEventListener('click', (event) => {
+      if (event.target.dataset.close === 'settings') closeSettings();
+    });
+    els.newSpaceBtn.addEventListener('click', () => {
+      closeSettings();
+      showCreate();
+    });
+    els.switchSpacesList.addEventListener('click', (event) => {
+      const button = event.target.closest('[data-switch-space]');
+      if (!button) return;
+      const code = button.dataset.switchSpace;
+      closeSettings();
+      loadRoom(code);
+    });
+    [els.settingsName, els.settingsNameA, els.settingsNameB].forEach((input) => {
+      input.addEventListener('input', refreshSettingsButtons);
+    });
+    els.saveRoomName.addEventListener('click', saveRoomName);
+    els.saveMemberNames.addEventListener('click', saveMemberNames);
+    els.copySettingsLinkBtn.addEventListener('click', () => copyText(els.settingsInviteLink.value));
+    els.copySettingsCodeBtn.addEventListener('click', () => copyText(state.code));
+    els.exportBtn.addEventListener('click', exportRoom);
+    els.clearDoneBtn.addEventListener('click', clearDoneTasks);
+    els.leaveBtn.addEventListener('click', leaveRoom);
+    els.deleteRoomBtn.addEventListener('click', openRoomDelete);
+    els.roomDeleteClose.addEventListener('click', closeRoomDelete);
+    els.deleteCancel.addEventListener('click', closeRoomDelete);
+    els.roomDeleteModal.addEventListener('click', (event) => {
+      if (event.target.dataset.close === 'roomdelete') closeRoomDelete();
+    });
+    els.deleteConfirmInput.addEventListener('input', () => {
+      const value = els.deleteConfirmInput.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+      els.deleteConfirmBtn.disabled = value !== state.code;
+      els.deleteConfirmError.hidden = true;
+    });
+    els.deleteConfirmBtn.addEventListener('click', confirmDeleteRoom);
 
     els.editClose.addEventListener('click', closeEdit);
     els.editCancel.addEventListener('click', closeEdit);
@@ -1003,9 +1439,9 @@
 
     els.confirmCancel.addEventListener('click', closeConfirm);
     els.confirmOk.addEventListener('click', async () => {
-      const id = state.confirmTaskId;
+      const action = confirmAction;
       closeConfirm();
-      if (id) await removeTask(id);
+      if (action) await action();
     });
     els.confirmModal.addEventListener('click', (event) => {
       if (event.target.dataset.close === 'confirm') closeConfirm();
@@ -1032,6 +1468,14 @@
       if (event.key === 'Escape') {
         closeMenu();
         closePopover();
+        if (!els.roomDeleteModal.hidden) {
+          closeRoomDelete();
+          return;
+        }
+        if (!els.settingsModal.hidden) {
+          closeSettings();
+          return;
+        }
         if (!els.inviteModal.hidden) closeInvite();
         if (!els.confirmModal.hidden) closeConfirm();
         if (!els.editModal.hidden) closeEdit();
@@ -1071,9 +1515,12 @@
       identityRoom: $('#identityRoom'),
       identitySwitch: $('#identitySwitch'),
       usingName: $('#usingName'),
+      spaceName: $('#spaceName'),
       syncText: $('#syncText'),
       refreshBtn: $('#refreshBtn'),
-      inviteBtn: $('#inviteBtn'),
+      settingsBtn: $('#settingsBtn'),
+      spacesCard: $('#spacesCard'),
+      spacesList: $('#spacesList'),
       todayDate: $('#todayDate'),
       todayDone: $('#todayDone'),
       todayTotal: $('#todayTotal'),
@@ -1114,13 +1561,46 @@
       copyInviteBtn: $('#copyInviteBtn'),
       confirmModal: $('#confirmModal'),
       confirmCancel: $('#confirmCancel'),
-      confirmOk: $('#confirmOk')
+      confirmOk: $('#confirmOk'),
+      confirmText: $('#confirmText'),
+      confirmDesc: $('#confirmDesc'),
+      settingsModal: $('#settingsModal'),
+      settingsClose: $('#settingsClose'),
+      settingsRoomName: $('#settingsRoomName'),
+      settingsRoleBadge: $('#settingsRoleBadge'),
+      settingsOverviewMeta: $('#settingsOverviewMeta'),
+      switchSpacesList: $('#switchSpacesList'),
+      newSpaceBtn: $('#newSpaceBtn'),
+      settingsName: $('#settingsName'),
+      saveRoomName: $('#saveRoomName'),
+      roomNameError: $('#roomNameError'),
+      settingsNameA: $('#settingsNameA'),
+      settingsNameB: $('#settingsNameB'),
+      saveMemberNames: $('#saveMemberNames'),
+      memberNamesError: $('#memberNamesError'),
+      settingsInviteLink: $('#settingsInviteLink'),
+      copySettingsLinkBtn: $('#copySettingsLinkBtn'),
+      settingsCode: $('#settingsCode'),
+      copySettingsCodeBtn: $('#copySettingsCodeBtn'),
+      exportBtn: $('#exportBtn'),
+      clearDoneBtn: $('#clearDoneBtn'),
+      leaveBtn: $('#leaveBtn'),
+      deleteRoomBtn: $('#deleteRoomBtn'),
+      deleteError: $('#deleteError'),
+      roomDeleteModal: $('#roomDeleteModal'),
+      roomDeleteClose: $('#roomDeleteClose'),
+      deleteCodeHint: $('#deleteCodeHint'),
+      deleteConfirmInput: $('#deleteConfirmInput'),
+      deleteConfirmError: $('#deleteConfirmError'),
+      deleteCancel: $('#deleteCancel'),
+      deleteConfirmBtn: $('#deleteConfirmBtn')
     };
   }
 
   function init() {
     cacheEls();
     bindEvents();
+    renderSpaces();
     const params = new URLSearchParams(location.search);
     const fromUrl = (params.get('r') || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
     const last = (lsGet(STORAGE_LAST) || '').toUpperCase().replace(/[^A-Z0-9]/g, '');

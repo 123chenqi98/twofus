@@ -1381,6 +1381,249 @@ button {
   color: var(--muted);
 }
 
+/* ---------- 我的空间 / 空间设置 ---------- */
+
+.space-line {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.space-line span {
+  color: var(--fg);
+  font-weight: 500;
+}
+
+.spaces-list {
+  margin-top: 12px;
+}
+
+.space-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 0;
+  border-top: 1px solid var(--border);
+}
+
+.space-row:first-child {
+  border-top: 0;
+  padding-top: 4px;
+}
+
+.space-info {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.space-name-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.space-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--fg);
+}
+
+.space-tag {
+  flex: 0 0 auto;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--muted-bg);
+  color: var(--primary);
+  font-size: 11px;
+  line-height: 18px;
+}
+
+.space-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.space-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 0 0 auto;
+}
+
+.space-remove {
+  white-space: nowrap;
+}
+
+.btn-sm {
+  height: 30px;
+  padding: 0 12px;
+  font-size: 12px;
+}
+
+.settings-card {
+  width: min(520px, 100%);
+}
+
+.settings-section {
+  padding: 16px 0;
+  border-top: 1px solid var(--border);
+}
+
+.settings-section:first-of-type {
+  border-top: 0;
+  padding-top: 4px;
+}
+
+.settings-overview {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.settings-space-name {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.settings-badge {
+  flex: 0 0 auto;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--muted-bg);
+  color: var(--primary);
+  font-size: 11px;
+  line-height: 18px;
+}
+
+.settings-meta {
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--muted);
+}
+
+.settings-subhead {
+  margin: 0 0 4px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.settings-hint {
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--muted);
+}
+
+.settings-error {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: #b42318;
+}
+
+.settings-block-btn {
+  width: 100%;
+  margin-top: 10px;
+}
+
+.settings-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.settings-actions-row .btn {
+  flex: 1 1 132px;
+}
+
+.switch-spaces {
+  margin-bottom: 10px;
+}
+
+.switch-space-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+}
+
+.switch-space-row:first-child {
+  border-top: 0;
+}
+
+.switch-space-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.switch-space-info .space-name {
+  font-size: 13px;
+}
+
+.switch-space-meta {
+  font-size: 12px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-card .btn:disabled,
+#roomDeleteModal .btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.danger-zone {
+  border-top-color: rgba(180, 35, 24, 0.25);
+}
+
+.danger-title {
+  color: #b42318;
+}
+
+.btn-danger-ghost {
+  background: transparent;
+  border-color: rgba(180, 35, 24, 0.35);
+  color: #b42318;
+}
+
+.btn-danger-ghost:hover {
+  background: rgba(180, 35, 24, 0.06);
+  border-color: rgba(180, 35, 24, 0.55);
+  color: #b42318;
+}
+
+.btn-danger-ghost:disabled {
+  background: transparent;
+  color: #b42318;
+}
+
 /* ---------- 动画 ---------- */
 
 @keyframes rise {
@@ -1480,6 +1723,21 @@ button {
 
   .gate .brand {
     padding-top: 8px;
+  }
+
+  .space-row {
+    gap: 8px;
+  }
+
+  .settings-actions-row .btn {
+    flex-basis: 100%;
+  }
+}
+
+@media (max-width: 400px) {
+  .space-meta {
+    flex-direction: column;
+    gap: 1px;
   }
 }
 

@@ -24,6 +24,12 @@
         <p class="brand-sub">一起把日子里的小事做完</p>
       </header>
 
+      <section class="card gate-card spaces-card" id="spacesCard" hidden>
+        <h2 class="gate-title">我的空间</h2>
+        <p class="gate-text">这台设备最近打开过的清单。</p>
+        <div class="spaces-list" id="spacesList"></div>
+      </section>
+
       <section class="card gate-card">
         <h2 class="gate-title">先认识一下</h2>
         <p class="gate-text">填上你们的名字，创建一份只属于两个人的清单。</p>
@@ -67,11 +73,12 @@
         <p class="brand-kicker">TWOFUS</p>
         <h1 class="brand-title">两人份</h1>
         <p class="brand-sub">一起把日子里的小事做完</p>
+        <p class="space-line">空间 · <span id="spaceName">A &amp; B</span></p>
         <div class="meta-row">
           <div class="identity-switch" role="group" aria-label="切换当前身份" id="identitySwitch"></div>
           <span class="using">现在由 <b id="usingName"></b> 使用</span>
           <div class="sync-area">
-            <button class="link-btn" id="inviteBtn" type="button">邀请对方</button>
+            <button class="link-btn" id="settingsBtn" type="button">空间设置</button>
             <span class="dot-sep">·</span>
             <button class="sync-btn" id="refreshBtn" type="button" title="刷新清单">
               <svg class="sync-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -184,10 +191,99 @@
     <div class="modal-backdrop" data-close="confirm"></div>
     <div class="modal-card confirm-card" role="dialog" aria-modal="true" aria-labelledby="confirmText">
       <h2 class="confirm-title" id="confirmText">删除这条待办？</h2>
-      <p class="gate-text">删除后就找不回来了。</p>
+      <p class="gate-text" id="confirmDesc">删除后就找不回来了。</p>
       <div class="modal-actions">
         <button class="btn btn-ghost" id="confirmCancel" type="button">取消</button>
         <button class="btn btn-danger" id="confirmOk" type="button">删除</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal" id="settingsModal" hidden>
+    <div class="modal-backdrop" data-close="settings"></div>
+    <div class="modal-card settings-card" role="dialog" aria-modal="true" aria-labelledby="settingsHeading">
+      <div class="modal-head">
+        <h2 id="settingsHeading">空间设置</h2>
+        <button class="modal-close" id="settingsClose" type="button" aria-label="关闭">×</button>
+      </div>
+
+      <section class="settings-section">
+        <div class="settings-overview">
+          <h3 class="settings-space-name" id="settingsRoomName"></h3>
+          <span class="settings-badge" id="settingsRoleBadge">成员</span>
+        </div>
+        <p class="settings-meta" id="settingsOverviewMeta"></p>
+      </section>
+
+      <section class="settings-section">
+        <h4 class="settings-subhead">切换空间</h4>
+        <div class="switch-spaces" id="switchSpacesList"></div>
+        <button class="btn btn-secondary settings-block-btn" id="newSpaceBtn" type="button">创建新空间</button>
+      </section>
+
+      <section class="settings-section">
+        <h4 class="settings-subhead">空间名称</h4>
+        <label class="field-label" for="settingsName">名称</label>
+        <input class="text-input" id="settingsName" maxlength="20" autocomplete="off" aria-label="空间名称">
+        <button class="btn btn-secondary settings-block-btn" id="saveRoomName" type="button">保存名称</button>
+        <p class="settings-hint">保存后对方刷新即可看到。</p>
+        <p class="settings-error" id="roomNameError" hidden></p>
+      </section>
+
+      <section class="settings-section">
+        <h4 class="settings-subhead">成员名字</h4>
+        <label class="field-label" for="settingsNameA">成员 A 的名字</label>
+        <input class="text-input" id="settingsNameA" maxlength="12" autocomplete="off" aria-label="成员 A 的名字">
+        <label class="field-label" for="settingsNameB">成员 B 的名字</label>
+        <input class="text-input" id="settingsNameB" maxlength="12" autocomplete="off" aria-label="成员 B 的名字">
+        <button class="btn btn-secondary settings-block-btn" id="saveMemberNames" type="button">保存成员</button>
+        <p class="settings-error" id="memberNamesError" hidden></p>
+      </section>
+
+      <section class="settings-section">
+        <h4 class="settings-subhead">邀请</h4>
+        <label class="field-label" for="settingsInviteLink">邀请链接</label>
+        <div class="join-row">
+          <input class="text-input" id="settingsInviteLink" readonly aria-label="邀请链接">
+          <button class="btn btn-secondary" id="copySettingsLinkBtn" type="button">复制</button>
+        </div>
+        <p class="invite-code">清单码 <b id="settingsCode"></b></p>
+        <button class="link-btn" id="copySettingsCodeBtn" type="button">复制清单码</button>
+        <p class="settings-hint">链接就是钥匙，请只发给信任的人。</p>
+      </section>
+
+      <section class="settings-section">
+        <h4 class="settings-subhead">数据</h4>
+        <div class="settings-actions-row">
+          <button class="btn btn-secondary" id="exportBtn" type="button">导出数据</button>
+          <button class="btn btn-ghost" id="clearDoneBtn" type="button">清空已完成 / 已放弃</button>
+        </div>
+        <p class="settings-hint">每天自动备份，保留 7 天。</p>
+      </section>
+
+      <section class="settings-section danger-zone">
+        <h4 class="settings-subhead danger-title">危险区</h4>
+        <button class="btn btn-ghost settings-block-btn" id="leaveBtn" type="button">离开这个空间</button>
+        <button class="btn btn-danger-ghost settings-block-btn" id="deleteRoomBtn" type="button">注销这个空间</button>
+        <p class="settings-error" id="deleteError" hidden></p>
+      </section>
+    </div>
+  </div>
+
+  <div class="modal" id="roomDeleteModal" hidden>
+    <div class="modal-backdrop" data-close="roomdelete"></div>
+    <div class="modal-card confirm-card" role="dialog" aria-modal="true" aria-labelledby="roomDeleteHeading">
+      <div class="modal-head">
+        <h2 class="confirm-title" id="roomDeleteHeading">注销这个空间？</h2>
+        <button class="modal-close" id="roomDeleteClose" type="button" aria-label="关闭">×</button>
+      </div>
+      <p class="gate-text">注销后所有成员都无法再打开，30 天内仍保留在服务器备份中，之后永久删除。</p>
+      <label class="field-label" for="deleteConfirmInput">请输入空间码 <b id="deleteCodeHint"></b> 确认</label>
+      <input class="text-input code-input" id="deleteConfirmInput" maxlength="6" autocomplete="off" autocapitalize="characters" aria-label="输入空间码确认注销">
+      <p class="settings-error" id="deleteConfirmError" hidden></p>
+      <div class="modal-actions">
+        <button class="btn btn-ghost" id="deleteCancel" type="button">取消</button>
+        <button class="btn btn-danger" id="deleteConfirmBtn" type="button" disabled>确认注销</button>
       </div>
     </div>
   </div>
