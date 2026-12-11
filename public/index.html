@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#fcfbf8">
+  <meta name="description" content="Twofus 两人份 · 一起把日子里的小事做完">
+  <meta property="og:title" content="Twofus · 两人份">
+  <meta property="og:description" content="一份清单，两个人，把日子里的小事一起做完。">
+  <meta property="og:type" content="website">
+  <meta name="apple-mobile-web-app-title" content="Twofus">
+  <title>Twofus · 两人份</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%232f745b'/%3E%3Cpath d='M18 33.5l9 9 19-21' fill='none' stroke='%23fcfbf7' stroke-width='6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="app">
+    <div class="boot" id="boot">正在打开清单…</div>
+
+    <section class="gate" id="createView" hidden>
+      <header class="brand">
+        <p class="brand-kicker">TWOFUS</p>
+        <h1 class="brand-title">两人份</h1>
+        <p class="brand-sub">一起把日子里的小事做完</p>
+      </header>
+
+      <section class="card gate-card">
+        <h2 class="gate-title">先认识一下</h2>
+        <p class="gate-text">填上你们的名字，创建一份只属于两个人的清单。</p>
+        <label class="field-label" for="createA">你的名字</label>
+        <input class="text-input" id="createA" maxlength="12" autocomplete="off" placeholder="比如 陈琦">
+        <label class="field-label" for="createB">对方的名字</label>
+        <input class="text-input" id="createB" maxlength="12" autocomplete="off" placeholder="比如 invvvv">
+        <button class="btn btn-primary gate-btn" id="createBtn" type="button">创建我们的清单</button>
+        <p class="gate-error" id="createError" hidden></p>
+      </section>
+
+      <section class="card gate-card">
+        <h2 class="gate-title">已经有一份清单？</h2>
+        <p class="gate-text">输入对方发来的邀请码，加入同一个空间。</p>
+        <div class="join-row">
+          <input class="text-input code-input" id="joinCode" maxlength="6" autocomplete="off" autocapitalize="characters" placeholder="邀请码，如 K7M2QP">
+          <button class="btn btn-secondary" id="joinBtn" type="button">加入</button>
+        </div>
+        <p class="gate-error" id="joinError" hidden></p>
+      </section>
+
+      <p class="gate-foot">一份清单，两个人，把小事慢慢做完。</p>
+    </section>
+
+    <section class="gate" id="identityView" hidden>
+      <header class="brand">
+        <p class="brand-kicker">TWOFUS</p>
+        <h1 class="brand-title">两人份</h1>
+        <p class="brand-sub">一起把日子里的小事做完</p>
+      </header>
+      <section class="card gate-card">
+        <h2 class="gate-title">你是哪一位？</h2>
+        <p class="gate-text" id="identityHint"></p>
+        <div class="identity-choices" id="identityChoices"></div>
+      </section>
+      <p class="gate-foot" id="identityRoom"></p>
+    </section>
+
+    <main id="mainView" hidden>
+      <header class="banner">
+        <p class="brand-kicker">TWOFUS</p>
+        <h1 class="brand-title">两人份</h1>
+        <p class="brand-sub">一起把日子里的小事做完</p>
+        <div class="meta-row">
+          <div class="identity-switch" role="group" aria-label="切换当前身份" id="identitySwitch"></div>
+          <span class="using">现在由 <b id="usingName"></b> 使用</span>
+          <div class="sync-area">
+            <button class="link-btn" id="inviteBtn" type="button">邀请对方</button>
+            <span class="dot-sep">·</span>
+            <button class="sync-btn" id="refreshBtn" type="button" title="刷新清单">
+              <svg class="sync-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
+                <path d="M21 3v6h-6"></path>
+              </svg>
+              <span id="syncText">已同步</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <section class="card dashboard">
+        <div class="dash-head">
+          <span>今日完成</span>
+          <span id="todayDate"></span>
+        </div>
+        <div class="dash-count">
+          <b id="todayDone">0</b>
+          <span class="dash-total">/ <em id="todayTotal">0</em></span>
+        </div>
+        <div class="progress" role="progressbar" aria-label="今日完成进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progressBar">
+          <span id="progressFill"></span>
+        </div>
+        <div class="person-grid" id="personGrid"></div>
+        <p class="dash-note">含共同任务，共同任务计两人</p>
+      </section>
+
+      <section class="card add-card">
+        <p class="add-as">以 <b id="addAsName"></b> 的身份新增</p>
+        <input class="title-input" id="newTitle" maxlength="80" autocomplete="off" placeholder="记一件小事…">
+        <div class="add-toolbar">
+          <div class="owner-chips" role="group" aria-label="选择新待办的归属" id="ownerChips"></div>
+          <button class="note-toggle" id="noteToggle" type="button" aria-expanded="false">+ 加备注</button>
+        </div>
+        <textarea class="note-input" id="newNote" maxlength="200" rows="2" placeholder="补充一点细节（可选）" hidden></textarea>
+        <button class="btn btn-primary add-btn" id="addBtn" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>
+          添加待办
+        </button>
+      </section>
+
+      <section class="controls">
+        <div class="segmented" role="group" aria-label="切换待办视图" id="viewTabs"></div>
+        <div class="search-wrap">
+          <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7"></circle>
+            <path d="M20 20l-3.5-3.5"></path>
+          </svg>
+          <input id="searchInput" type="search" autocomplete="off" placeholder="标题或备注" aria-label="搜索待办">
+        </div>
+        <div class="hide-row">
+          <button class="switch" id="hideSwitch" type="button" role="switch" aria-checked="false" aria-label="隐藏已完成"><span></span></button>
+          <span class="hide-label">隐藏已完成 <b id="hideCount">0</b></span>
+          <span class="hide-note">含已放弃</span>
+        </div>
+        <div class="filter-row" id="statusFilters" role="group" aria-label="按状态筛选"></div>
+        <div class="filter-row" id="ownerFilters" role="group" aria-label="按归属筛选"></div>
+      </section>
+
+      <section id="listArea" aria-live="polite"></section>
+
+      <footer class="footer">
+        <span>清单码 <b id="roomCode"></b></span>
+        <button class="link-btn" id="copyCodeBtn" type="button">复制邀请链接</button>
+      </footer>
+    </main>
+  </div>
+
+  <div class="modal" id="editModal" hidden>
+    <div class="modal-backdrop" data-close="edit"></div>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="editHeading">
+      <div class="modal-head">
+        <h2 id="editHeading">编辑待办</h2>
+        <button class="modal-close" id="editClose" type="button" aria-label="关闭">×</button>
+      </div>
+      <label class="field-label" for="editTitleInput">标题</label>
+      <input class="text-input" id="editTitleInput" maxlength="80" autocomplete="off">
+      <label class="field-label" for="editNoteInput">备注</label>
+      <textarea class="note-input" id="editNoteInput" maxlength="200" rows="3" placeholder="补充一点细节（可选）"></textarea>
+      <p class="field-label">归属</p>
+      <div class="owner-chips" id="editOwnerChips" role="group" aria-label="修改待办归属"></div>
+      <p class="field-label">状态</p>
+      <div class="owner-chips" id="editStatusChips" role="group" aria-label="修改待办状态"></div>
+      <div class="modal-actions">
+        <button class="btn btn-ghost" id="editCancel" type="button">取消</button>
+        <button class="btn btn-primary" id="editSave" type="button">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal" id="inviteModal" hidden>
+    <div class="modal-backdrop" data-close="invite"></div>
+    <div class="modal-card invite-card" role="dialog" aria-modal="true" aria-labelledby="inviteHeading">
+      <div class="modal-head">
+        <h2 id="inviteHeading">邀请对方</h2>
+        <button class="modal-close" id="inviteClose" type="button" aria-label="关闭">×</button>
+      </div>
+      <p class="gate-text">把链接发给对方，打开后选择自己的名字，就能一起用了。链接就是钥匙，请只发给信任的人。</p>
+      <label class="field-label" for="inviteLink">邀请链接</label>
+      <div class="join-row">
+        <input class="text-input" id="inviteLink" readonly>
+        <button class="btn btn-secondary" id="copyInviteBtn" type="button">复制</button>
+      </div>
+      <p class="invite-code">清单码 <b id="inviteCode"></b></p>
+    </div>
+  </div>
+
+  <div class="modal" id="confirmModal" hidden>
+    <div class="modal-backdrop" data-close="confirm"></div>
+    <div class="modal-card confirm-card" role="dialog" aria-modal="true" aria-labelledby="confirmText">
+      <h2 class="confirm-title" id="confirmText">删除这条待办？</h2>
+      <p class="gate-text">删除后就找不回来了。</p>
+      <div class="modal-actions">
+        <button class="btn btn-ghost" id="confirmCancel" type="button">取消</button>
+        <button class="btn btn-danger" id="confirmOk" type="button">删除</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="menu" id="taskMenu" hidden></div>
+  <div class="popover" id="streakPopover" hidden>连续天数 = 每天至少完成一条（含共同任务）。当天没完成不会中断，也不会增加。</div>
+  <div class="toast" id="toast" hidden></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

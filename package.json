@@ -1,0 +1,13 @@
+{
+  "name": "twofus",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Twofus · 两人份 — 两个人的共享清单",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

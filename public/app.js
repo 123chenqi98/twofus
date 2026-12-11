@@ -1,0 +1,1134 @@
+'use strict';
+
+(() => {
+  const $ = (selector, root = document) => root.querySelector(selector);
+  const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+
+  const STORAGE_LAST = 'twotodo.lastRoom';
+  const meKey = (code) => `twotodo.me.${code}`;
+  const WEEK = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+  const STATUS_LABEL = { todo: '待办', doing: '进行中', done: '已完成', dropped: '已放弃' };
+  const STATUS_RANK = { todo: 0, doing: 1, done: 2, dropped: 3 };
+  const OWNERS = ['a', 'b', 'shared'];
+  const VIEWS = [
+    ['today', '今天'],
+    ['pending', '待办'],
+    ['all', '全部']
+  ];
+  const STATUS_FILTERS = [
+    ['all', '全部状态'],
+    ['todo', '待办'],
+    ['doing', '进行中'],
+    ['done', '已完成'],
+    ['dropped', '已放弃']
+  ];
+
+  const state = {
+    code: null,
+    me: null,
+    room: null,
+    newOwner: null,
+    view: 'today',
+    search: '',
+    hideDone: false,
+    status: 'all',
+    owner: 'all',
+    syncAt: null,
+    syncing: false,
+    editingId: null,
+    editDraft: null,
+    menuTaskId: null,
+    confirmTaskId: null,
+    toastTimer: null,
+    searchTimer: null,
+    pollTimer: null
+  };
+
+  let els = {};
+
+  // ---------- 工具 ----------
+
+  function esc(value) {
+    return String(value == null ? '' : value).replace(/[&<>"']/g, (ch) => ({
+      '&': '&amp;',
+      '<': '&lt;',
+      '>': '&gt;',
+      '"': '&quot;',
+      "'": '&#39;'
+    }[ch]));
+  }
+
+  const pad = (n) => String(n).padStart(2, '0');
+
+  function dayKeyOf(value) {
+    const d = new Date(value);
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  }
+
+  function todayKey() {
+    return dayKeyOf(new Date());
+  }
+
+  function clockOf(value) {
+    const d = new Date(value);
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function todayText() {
+    const d = new Date();
+    return `${d.getMonth() + 1}月${d.getDate()}日 ${WEEK[d.getDay()]}`;
+  }
+
+  function groupText(key) {
+    const today = todayKey();
+    if (key === today) return '今天';
+    const y = new Date();
+    y.setDate(y.getDate() - 1);
+    if (key === dayKeyOf(y)) return '昨天';
+    const [year, month, day] = key.split('-').map(Number);
+    const now = new Date();
+    if (year === now.getFullYear()) return `${month}月${day}日`;
+    return `${year}年${month}月${day}日`;
+  }
+
+  function ownerLabel(owner) {
+    if (owner === 'shared') return '共同';
+    return (state.room && state.room.names[owner]) || '未知';
+  }
+
+  function personName(key) {
+    return (state.room && state.room.names[key]) || '';
+  }
+
+  async function api(path, options = {}) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    try {
+      const response = await fetch(path, {
+        method: options.method || 'GET',
+        headers: options.body ? { 'Content-Type': 'application/json' } : undefined,
+        body: options.body,
+        signal: controller.signal
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const error = new Error(data.error || '请求失败，请稍后再试');
+        error.status = response.status;
+        throw error;
+      }
+      return data;
+    } catch (error) {
+      if (error.name === 'AbortError') throw new Error('网络有点慢，请稍后再试');
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function toast(message) {
+    els.toast.textContent = message;
+    els.toast.hidden = false;
+    clearTimeout(state.toastTimer);
+    state.toastTimer = setTimeout(() => {
+      els.toast.hidden = true;
+    }, 2400);
+  }
+
+  function lsGet(key) {
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  }
+
+  function lsSet(key, value) {
+    try {
+      localStorage.setItem(key, value);
+    } catch {
+      /* 隐私模式下可能不可用，不影响当前会话 */
+    }
+  }
+
+  function lsRemove(key) {
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  async function copyText(text) {    try {
+      await navigator.clipboard.writeText(text);
+      toast('已复制');
+      return;
+    } catch {
+      /* 回退到旧方式 */
+    }
+    const helper = document.createElement('textarea');
+    helper.value = text;
+    helper.setAttribute('readonly', '');
+    helper.style.position = 'fixed';
+    helper.style.opacity = '0';
+    document.body.appendChild(helper);
+    helper.select();
+    let ok = false;
+    try {
+      ok = document.execCommand('copy');
+    } catch {
+      ok = false;
+    }
+    helper.remove();
+    toast(ok ? '已复制' : '复制失败，请手动选中复制');
+  }
+
+  // ---------- 视图切换 ----------
+
+  function show(view) {
+    els.boot.hidden = true;
+    els.createView.hidden = view !== 'create';
+    els.identityView.hidden = view !== 'identity';
+    els.mainView.hidden = view !== 'main';
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }
+
+  function showCreate(errorMessage) {
+    show('create');
+    if (errorMessage) {
+      els.joinError.textContent = errorMessage;
+      els.joinError.hidden = false;
+    } else {
+      els.joinError.hidden = true;
+    }
+    setTimeout(() => els.createA.focus(), 50);
+  }
+
+  function showIdentity(room) {
+    state.room = room;
+    state.code = room.code;
+    els.identityHint.innerHTML = `这是 <b>${esc(room.names.a)}</b> 和 <b>${esc(room.names.b)}</b> 的共享清单。<br>选择你自己，之后随时可以切换。`;
+    els.identityChoices.innerHTML = ['a', 'b']
+      .map((key) => `
+        <button class="identity-choice" type="button" data-me="${key}">
+          <span>${esc(room.names[key])}</span>
+          <span class="hint">是我</span>
+        </button>
+      `)
+      .join('');
+    els.identityRoom.textContent = `清单码 ${room.code}`;
+    show('identity');
+  }
+
+  function applyRoom(room, me) {
+    state.room = room;
+    state.code = room.code;
+    state.me = me;
+    state.newOwner = me || 'a';
+    lsSet(STORAGE_LAST, room.code);
+    if (me) lsSet(meKey(room.code), me);
+    history.replaceState(null, '', `${location.pathname}?r=${encodeURIComponent(room.code)}`);
+    if (me) {
+      show('main');
+      renderMain();
+      updateSyncUI();
+    } else {
+      showIdentity(room);
+    }
+  }
+
+  // ---------- 渲染 ----------
+
+  function renderMain() {
+    if (!state.room || !state.me) return;
+    document.title = `${state.room.names.a} & ${state.room.names.b} · Twofus`;
+    els.usingName.textContent = personName(state.me);
+    els.addAsName.textContent = personName(state.me);
+    els.roomCode.textContent = state.code;
+    renderIdentitySwitch();
+    renderDashboard();
+    renderOwnerChips();
+    renderViewTabs();
+    renderStatusFilters();
+    renderOwnerFilters();
+    renderList();
+  }
+
+  function renderIdentitySwitch() {
+    els.identitySwitch.innerHTML = ['a', 'b']
+      .map((key) => {
+        const active = state.me === key;
+        const dot = active ? `<span class="switch-dot ${key}" aria-hidden="true"></span>` : '';
+        return `<button type="button" data-me="${key}" aria-pressed="${active}">${dot}${esc(personName(key))}</button>`;
+      })
+      .join('');
+  }
+
+  function renderDashboard() {
+    const today = todayKey();
+    const tasks = state.room.tasks;
+    const todayTasks = tasks.filter((task) => dayKeyOf(task.createdAt) === today);
+    const doneCount = todayTasks.filter((task) => task.status === 'done').length;
+    const total = todayTasks.length;
+    els.todayDate.textContent = todayText();
+    els.todayDone.textContent = String(doneCount);
+    els.todayTotal.textContent = String(total);
+    const percent = total ? Math.round((doneCount / total) * 100) : 0;
+    els.progressFill.style.width = `${percent}%`;
+    els.progressBar.setAttribute('aria-valuenow', String(percent));
+
+    els.personGrid.innerHTML = ['a', 'b']
+      .map((key) => {
+        const mine = todayTasks.filter((task) => task.owner === key || task.owner === 'shared');
+        const mineDone = mine.filter((task) => task.status === 'done').length;
+        const streak = countStreak(key);
+        return `
+          <div class="person-card">
+            <div class="person-name">
+              <i class="person-dot ${key}"></i>
+              <span>${esc(personName(key))}</span>
+            </div>
+            <div class="person-count">
+              <b>${mineDone}</b><span>/ ${mine.length}</span><em>今日完成</em>
+            </div>
+            <button class="streak" type="button" data-streak="${key}" aria-label="连续天数怎么算">
+              连续 ${streak} 天
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="9"></circle>
+                <path d="M12 11v5M12 8h.01"></path>
+              </svg>
+            </button>
+          </div>
+        `;
+      })
+      .join('');
+  }
+
+  function countStreak(person) {
+    const days = new Set();
+    for (const task of state.room.tasks) {
+      if (!task.completedAt) continue;
+      if (task.owner === person || task.owner === 'shared') {
+        days.add(dayKeyOf(task.completedAt));
+      }
+    }
+    return days.size;
+  }
+
+  function renderOwnerChips() {
+    const selected = state.newOwner || state.me || 'a';
+    els.ownerChips.innerHTML = OWNERS
+      .map((key) => `<button type="button" data-owner="${key}" aria-pressed="${selected === key}">${esc(ownerLabel(key))}</button>`)
+      .join('');
+  }
+
+  function renderViewTabs() {
+    els.viewTabs.innerHTML = VIEWS
+      .map(([key, label]) => `<button type="button" data-view="${key}" aria-pressed="${state.view === key}">${label}</button>`)
+      .join('');
+  }
+
+  function renderStatusFilters() {
+    els.statusFilters.innerHTML = STATUS_FILTERS
+      .map(([key, label]) => `<button class="filter-chip" type="button" data-status="${key}" aria-pressed="${state.status === key}">${label}</button>`)
+      .join('');
+  }
+
+  function renderOwnerFilters() {
+    const options = [['all', '全部归属'], ...OWNERS.map((key) => [key, ownerLabel(key)])];
+    els.ownerFilters.innerHTML = options
+      .map(([key, label]) => `<button class="filter-chip" type="button" data-owner-filter="${key}" aria-pressed="${state.owner === key}">${esc(label)}</button>`)
+      .join('');
+  }
+
+  function filteredTasks() {
+    const today = todayKey();
+    let list = state.room.tasks.slice();
+    if (state.view === 'today') {
+      list = list.filter((task) => dayKeyOf(task.createdAt) === today);
+    } else if (state.view === 'pending') {
+      list = list.filter((task) => task.status === 'todo' || task.status === 'doing');
+    }
+    if (state.status !== 'all') {
+      list = list.filter((task) => task.status === state.status);
+    }
+    if (state.owner !== 'all') {
+      list = list.filter((task) => task.owner === state.owner);
+    }
+    const query = state.search.trim().toLowerCase();
+    if (query) {
+      list = list.filter((task) => `${task.title} ${task.note || ''}`.toLowerCase().includes(query));
+    }
+    return list;
+  }
+
+  function renderList() {
+    if (!state.room) return;
+    const all = filteredTasks();
+    const hiddenCount = all.filter((task) => task.status === 'done' || task.status === 'dropped').length;
+    els.hideCount.textContent = String(hiddenCount);
+    els.hideSwitch.setAttribute('aria-checked', String(state.hideDone));
+
+    let list = all;
+    if (state.hideDone) {
+      list = list.filter((task) => task.status !== 'done' && task.status !== 'dropped');
+    }
+
+    if (!list.length) {
+      els.listArea.innerHTML = emptyHtml(hiddenCount);
+      return;
+    }
+
+    const groups = new Map();
+    for (const task of list) {
+      const key = dayKeyOf(task.createdAt);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(task);
+    }
+    const keys = Array.from(groups.keys()).sort((x, y) => (x < y ? 1 : -1));
+
+    els.listArea.innerHTML = keys
+      .map((key) => {
+        const tasks = groups.get(key).slice().sort((x, y) => {
+          const rank = (STATUS_RANK[x.status] ?? 9) - (STATUS_RANK[y.status] ?? 9);
+          if (rank !== 0) return rank;
+          return new Date(x.createdAt) - new Date(y.createdAt);
+        });
+        return `
+          <section class="task-group">
+            <div class="group-head">
+              <h2>${groupText(key)}</h2>
+              <span>${tasks.length} 件</span>
+            </div>
+            <div class="task-list">
+              ${tasks.map(taskHtml).join('')}
+            </div>
+          </section>
+        `;
+      })
+      .join('');
+  }
+
+  function emptyHtml(hiddenCount) {
+    if (hiddenCount && state.hideDone) {
+      return '<div class="empty"><b>已隐藏所有完成项</b>关掉「隐藏已完成」就能看到它们。</div>';
+    }
+    if (state.search.trim() || state.status !== 'all' || state.owner !== 'all') {
+      return '<div class="empty"><b>没有符合条件的待办</b>换个关键词或筛选试试。</div>';
+    }
+    if (state.view === 'today') {
+      return '<div class="empty"><b>今天还没有待办</b>在上面记一件小事，今天就开始。</div>';
+    }
+    if (state.view === 'pending') {
+      return '<div class="empty"><b>没有待办的清单</b>都完成了，或者去「全部」看看。</div>';
+    }
+    return '<div class="empty"><b>还没有待办</b>记下第一件小事吧。</div>';
+  }
+
+  function taskHtml(task) {
+    const createdBy = personName(task.createdBy) || '';
+    const meta = [
+      `<span class="pill owner-${task.owner}">${esc(ownerLabel(task.owner))}</span>`,
+      `<span class="pill status-${task.status}">${STATUS_LABEL[task.status]}</span>`,
+      `<span class="meta-time">${esc(createdBy)} 添加 · ${clockOf(task.createdAt)}</span>`
+    ];
+    if (task.status === 'done' && task.completedAt) {
+      meta.push(`<span class="meta-time">完成 ${clockOf(task.completedAt)}</span>`);
+    }
+    if (task.status === 'dropped' && task.droppedAt) {
+      meta.push(`<span class="meta-time">放弃 ${clockOf(task.droppedAt)}</span>`);
+    }
+    const toggleLabel = task.status === 'done'
+      ? `「${task.title}」已完成，打开操作菜单`
+      : `完成「${task.title}」`;
+
+    return `
+      <article class="task ${task.status}" data-id="${task.id}">
+        <button class="task-check" type="button" data-action="toggle" aria-label="${esc(toggleLabel)}">
+          <svg class="ic-check" viewBox="0 0 24 24" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7"></path></svg>
+          <svg class="ic-x" viewBox="0 0 24 24" fill="none" stroke-width="3" stroke-linecap="round" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"></path></svg>
+        </button>
+        <div class="task-main">
+          <button class="task-title" type="button" data-action="edit">${esc(task.title)}</button>
+          ${task.note ? `<p class="task-note">${esc(task.note)}</p>` : ''}
+          <div class="task-meta">${meta.join('')}</div>
+        </div>
+        <button class="task-more" type="button" data-action="menu" aria-label="更多操作：${esc(task.title)}" aria-haspopup="menu">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"></circle><circle cx="12" cy="12" r="1.6"></circle><circle cx="19" cy="12" r="1.6"></circle></svg>
+        </button>
+      </article>
+    `;
+  }
+
+  // ---------- 同步 ----------
+
+  function updateSyncUI(mode) {
+    if (mode === 'syncing') {
+      els.syncText.textContent = '同步中…';
+    } else if (mode === 'error') {
+      els.syncText.textContent = '同步失败';
+    } else {
+      els.syncText.textContent = state.syncAt ? `已同步 ${clockOf(state.syncAt)}` : '已同步';
+    }
+    els.refreshBtn.classList.toggle('spinning', mode === 'syncing');
+    els.refreshBtn.classList.toggle('error', mode === 'error');
+  }
+
+  async function sync(manual = false) {
+    if (!state.code || state.syncing) return;
+    state.syncing = true;
+    updateSyncUI('syncing');
+    try {
+      const data = await api(`/api/rooms/${state.code}`);
+      state.room = data.room;
+      state.syncAt = new Date();
+      if (state.editingId && !state.room.tasks.some((task) => task.id === state.editingId)) {
+        closeEdit();
+      }
+      renderMain();
+      updateSyncUI('ok');
+    } catch (error) {
+      if (error.status === 404) {
+        roomLost();
+      } else {
+        updateSyncUI('error');
+        if (manual) toast(error.message);
+      }
+    } finally {
+      state.syncing = false;
+    }
+  }
+
+  function roomLost() {
+    toast('清单不存在或已失效');
+    lsRemove(STORAGE_LAST);
+    state.code = null;
+    state.room = null;
+    state.me = null;
+    history.replaceState(null, '', location.pathname);
+    showCreate('清单不存在或已失效，请重新创建或加入。');
+  }
+
+  function startPolling() {
+    clearInterval(state.pollTimer);
+    state.pollTimer = setInterval(() => {
+      if (!document.hidden) sync();
+    }, 8000);
+  }
+
+  // ---------- 创建 / 加入 ----------
+
+  async function createRoom() {
+    const nameA = els.createA.value.trim();
+    const nameB = els.createB.value.trim();
+    els.createError.hidden = true;
+    if (!nameA || !nameB) {
+      els.createError.textContent = '请把两个名字都填上。';
+      els.createError.hidden = false;
+      return;
+    }
+    if (nameA === nameB) {
+      els.createError.textContent = '两个人的名字要不一样。';
+      els.createError.hidden = false;
+      return;
+    }
+    const original = els.createBtn.textContent;
+    els.createBtn.disabled = true;
+    els.createBtn.textContent = '创建中…';
+    try {
+      const data = await api('/api/rooms', {
+        method: 'POST',
+        body: JSON.stringify({ nameA, nameB })
+      });
+      state.syncAt = new Date();
+      applyRoom(data.room, 'a');
+    } catch (error) {
+      els.createError.textContent = error.message;
+      els.createError.hidden = false;
+    } finally {
+      els.createBtn.disabled = false;
+      els.createBtn.textContent = original;
+    }
+  }
+
+  async function joinRoom() {
+    const code = els.joinCode.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    els.joinError.hidden = true;
+    if (code.length !== 6) {
+      els.joinError.textContent = '邀请码是 6 位字母或数字。';
+      els.joinError.hidden = false;
+      return;
+    }
+    const original = els.joinBtn.textContent;
+    els.joinBtn.disabled = true;
+    els.joinBtn.textContent = '查找中…';
+    try {
+      const data = await api(`/api/rooms/${code}`);
+      state.syncAt = new Date();
+      applyRoom(data.room, null);
+    } catch (error) {
+      els.joinError.textContent = error.message;
+      els.joinError.hidden = false;
+    } finally {
+      els.joinBtn.disabled = false;
+      els.joinBtn.textContent = original;
+    }
+  }
+
+  async function loadRoom(code) {
+    try {
+      const data = await api(`/api/rooms/${code}`);
+      const stored = lsGet(meKey(code));
+      const me = stored === 'a' || stored === 'b' ? stored : null;
+      state.syncAt = new Date();
+      applyRoom(data.room, me);
+    } catch (error) {
+      if (error.status === 404) {
+        lsRemove(STORAGE_LAST);
+        showCreate('这个邀请码不存在或已失效。');
+      } else {
+        showCreate();
+        toast(error.message);
+      }
+    }
+  }
+
+  // ---------- 待办操作 ----------
+
+  function findTask(id) {
+    return state.room ? state.room.tasks.find((task) => task.id === id) : null;
+  }
+
+  async function addTask() {
+    const title = els.newTitle.value.trim();
+    if (!title) {
+      els.newTitle.focus();
+      return;
+    }
+    const note = els.newNote.value.trim();
+    const owner = state.newOwner || state.me;
+    els.addBtn.disabled = true;
+    try {
+      const data = await api(`/api/rooms/${state.code}/tasks`, {
+        method: 'POST',
+        body: JSON.stringify({ title, note, owner, createdBy: state.me })
+      });
+      state.room.tasks.push(data.task);
+      state.room.version = data.version;
+      state.room.updatedAt = data.updatedAt;
+      state.syncAt = new Date();
+      els.newTitle.value = '';
+      els.newNote.value = '';
+      collapseNote();
+      renderDashboard();
+      renderList();
+      updateSyncUI();
+      els.newTitle.focus();
+    } catch (error) {
+      toast(error.message);
+    } finally {
+      els.addBtn.disabled = false;
+    }
+  }
+
+  async function patchTask(id, patch) {
+    const task = findTask(id);
+    if (!task) return false;
+    const before = { ...task };
+    Object.assign(task, patch);
+    if (patch.status === 'done') task.completedAt = new Date().toISOString();
+    if (patch.status && patch.status !== 'done') task.completedAt = null;
+    if (patch.status === 'dropped') task.droppedAt = new Date().toISOString();
+    if (patch.status && patch.status !== 'dropped') task.droppedAt = null;
+    renderDashboard();
+    renderList();
+    try {
+      const data = await api(`/api/rooms/${state.code}/tasks/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(patch)
+      });
+      const index = state.room.tasks.findIndex((item) => item.id === id);
+      if (index >= 0) state.room.tasks[index] = data.task;
+      state.room.version = data.version;
+      state.room.updatedAt = data.updatedAt;
+      state.syncAt = new Date();
+      renderDashboard();
+      renderList();
+      updateSyncUI();
+      return true;
+    } catch (error) {
+      Object.assign(task, before);
+      renderDashboard();
+      renderList();
+      toast(error.message);
+      sync();
+      return false;
+    }
+  }
+
+  async function removeTask(id) {
+    try {
+      const data = await api(`/api/rooms/${state.code}/tasks/${id}`, { method: 'DELETE' });
+      state.room.tasks = state.room.tasks.filter((task) => task.id !== id);
+      state.room.version = data.version;
+      state.room.updatedAt = data.updatedAt;
+      state.syncAt = new Date();
+      renderDashboard();
+      renderList();
+      updateSyncUI();
+    } catch (error) {
+      toast(error.message);
+    }
+  }
+
+  // ---------- 新增表单 ----------
+
+  function expandNote() {
+    els.newNote.hidden = false;
+    els.noteToggle.textContent = '收起备注';
+    els.noteToggle.setAttribute('aria-expanded', 'true');
+  }
+
+  function collapseNote() {
+    els.newNote.hidden = true;
+    els.noteToggle.textContent = '+ 加备注';
+    els.noteToggle.setAttribute('aria-expanded', 'false');
+  }
+
+  // ---------- 菜单 ----------
+
+  function closeMenu() {
+    els.taskMenu.hidden = true;
+    state.menuTaskId = null;
+  }
+
+  function openMenu(id, anchor) {
+    const task = findTask(id);
+    if (!task) return;
+    state.menuTaskId = id;
+    const items = [['edit', '编辑', '']];
+    if (task.status !== 'doing') items.push(['doing', '标记进行中', '']);
+    if (task.status !== 'todo') items.push(['todo', '标记待办', '']);
+    if (task.status !== 'dropped') items.push(['dropped', '标记放弃', '']);
+    items.push(['delete', '删除', 'danger']);
+    els.taskMenu.innerHTML = items
+      .map(([action, label, cls]) => `<button type="button" data-menu="${action}" class="${cls}" role="menuitem">${label}</button>`)
+      .join('');
+    els.taskMenu.hidden = false;
+    const rect = anchor.getBoundingClientRect();
+    const width = els.taskMenu.offsetWidth;
+    const height = els.taskMenu.offsetHeight;
+    let left = rect.right - width;
+    left = Math.max(8, Math.min(left, window.innerWidth - width - 8));
+    let top = rect.bottom + 6;
+    if (top + height > window.innerHeight - 8) {
+      top = rect.top - height - 6;
+    }
+    els.taskMenu.style.left = `${left}px`;
+    els.taskMenu.style.top = `${Math.max(8, top)}px`;
+  }
+
+  // ---------- 编辑弹窗 ----------
+
+  function renderEditChips() {
+    const draft = state.editDraft;
+    els.editOwnerChips.innerHTML = OWNERS
+      .map((key) => `<button type="button" data-edit-owner="${key}" aria-pressed="${draft.owner === key}">${esc(ownerLabel(key))}</button>`)
+      .join('');
+    els.editStatusChips.innerHTML = Object.entries(STATUS_LABEL)
+      .map(([key, label]) => `<button type="button" data-edit-status="${key}" aria-pressed="${draft.status === key}">${label}</button>`)
+      .join('');
+  }
+
+  function openEdit(id) {
+    const task = findTask(id);
+    if (!task) return;
+    state.editingId = id;
+    state.editDraft = { owner: task.owner, status: task.status };
+    els.editTitleInput.value = task.title;
+    els.editNoteInput.value = task.note || '';
+    renderEditChips();
+    els.editModal.hidden = false;
+    setTimeout(() => {
+      els.editTitleInput.focus();
+      els.editTitleInput.select();
+    }, 30);
+  }
+
+  function closeEdit() {
+    els.editModal.hidden = true;
+    state.editingId = null;
+    state.editDraft = null;
+  }
+
+  async function saveEdit() {
+    const id = state.editingId;
+    const task = findTask(id);
+    if (!task || !state.editDraft) return;
+    const title = els.editTitleInput.value.trim();
+    if (!title) {
+      els.editTitleInput.focus();
+      toast('标题不能为空');
+      return;
+    }
+    const original = els.editSave.textContent;
+    els.editSave.disabled = true;
+    els.editSave.textContent = '保存中…';
+    try {
+      const ok = await patchTask(id, {
+        title,
+        note: els.editNoteInput.value.trim(),
+        owner: state.editDraft.owner,
+        status: state.editDraft.status
+      });
+      if (ok) closeEdit();
+    } finally {
+      els.editSave.disabled = false;
+      els.editSave.textContent = original;
+    }
+  }
+
+  // ---------- 邀请 ----------
+
+  function inviteLink() {
+    return `${location.origin}${location.pathname}?r=${encodeURIComponent(state.code)}`;
+  }
+
+  function openInvite() {
+    els.inviteLink.value = inviteLink();
+    els.inviteCode.textContent = state.code;
+    els.inviteModal.hidden = false;
+  }
+
+  function closeInvite() {
+    els.inviteModal.hidden = true;
+  }
+
+  // ---------- 删除确认 ----------
+
+  function openConfirm(id) {
+    state.confirmTaskId = id;
+    els.confirmModal.hidden = false;
+  }
+
+  function closeConfirm() {
+    els.confirmModal.hidden = true;
+    state.confirmTaskId = null;
+  }
+
+  // ---------- 连续天数提示 ----------
+
+  function closePopover() {
+    els.streakPopover.hidden = true;
+  }
+
+  function openPopover(anchor) {
+    els.streakPopover.hidden = false;
+    const rect = anchor.getBoundingClientRect();
+    const width = els.streakPopover.offsetWidth;
+    const height = els.streakPopover.offsetHeight;
+    let left = Math.min(rect.left, window.innerWidth - width - 12);
+    left = Math.max(12, left);
+    let top = rect.bottom + 8;
+    if (top + height > window.innerHeight - 12) {
+      top = rect.top - height - 8;
+    }
+    els.streakPopover.style.left = `${left}px`;
+    els.streakPopover.style.top = `${Math.max(12, top)}px`;
+  }
+
+  // ---------- 事件 ----------
+
+  function bindEvents() {
+    els.createBtn.addEventListener('click', createRoom);
+    [els.createA, els.createB].forEach((input) => {
+      input.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') createRoom();
+      });
+    });
+    els.joinBtn.addEventListener('click', joinRoom);
+    els.joinCode.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') joinRoom();
+    });
+
+    els.identityChoices.addEventListener('click', (event) => {
+      const button = event.target.closest('[data-me]');
+      if (!button || !state.room) return;
+      const me = button.dataset.me;
+      lsSet(meKey(state.room.code), me);
+      state.me = me;
+      state.newOwner = me;
+      show('main');
+      renderMain();
+      updateSyncUI();
+    });
+
+    els.identitySwitch.addEventListener('click', (event) => {
+      const button = event.target.closest('[data-me]');
+      if (!button) return;
+      const me = button.dataset.me;
+      state.me = me;
+      state.newOwner = me;
+      lsSet(meKey(state.code), me);
+      renderMain();
+    });
+
+    els.ownerChips.addEventListener('click', (event) => {
+      const button = event.target.closest('[data-owner]');
+      if (!button) return;
+      state.newOwner = button.dataset.owner;
+      renderOwnerChips();
+    });
+
+    els.noteToggle.addEventListener('click', () => {
+      if (els.newNote.hidden) expandNote();
+      else collapseNote();
+    });
+
+    els.addBtn.addEventListener('click', addTask);
+    els.newTitle.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        addTask();
+      }
+    });
+    els.newNote.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+        event.preventDefault();
+        addTask();
+      }
+    });
+
+    els.viewTabs.addEventListener('click', (event) => {
+      const button = event.target.closest('[data-view]');
+      if (!button) return;
+      state.view = button.dataset.view;
+      renderViewTabs();
+      renderList();
+    });
+
+    els.searchInput.addEventListener('input', () => {
+      clearTimeout(state.searchTimer);
+      state.search = els.searchInput.value;
+      state.searchTimer = setTimeout(renderList, 120);
+    });
+
+    els.hideSwitch.addEventListener('click', () => {
+      state.hideDone = !state.hideDone;
+      renderList();
+    });
+
+    els.statusFilters.addEventListener('click', (event) => {
+      const button = event.target.closest('[data-status]');
+      if (!button) return;
+      state.status = button.dataset.status;
+      renderStatusFilters();
+      renderList();
+    });
+
+    els.ownerFilters.addEventListener('click', (event) => {
+      const button = event.target.closest('[data-owner-filter]');
+      if (!button) return;
+      state.owner = button.dataset.ownerFilter;
+      renderOwnerFilters();
+      renderList();
+    });
+
+    els.listArea.addEventListener('click', (event) => {
+      const actionEl = event.target.closest('[data-action]');
+      if (!actionEl) return;
+      const article = actionEl.closest('[data-id]');
+      if (!article) return;
+      const id = article.dataset.id;
+      const action = actionEl.dataset.action;
+      if (action === 'toggle') {
+        const task = findTask(id);
+        if (!task) return;
+        if (task.status === 'done' || task.status === 'dropped') {
+          openMenu(id, actionEl);
+        } else {
+          patchTask(id, { status: 'done' });
+        }
+      } else if (action === 'edit') {
+        openEdit(id);
+      } else if (action === 'menu') {
+        openMenu(id, actionEl);
+      }
+    });
+
+    els.taskMenu.addEventListener('click', (event) => {
+      const button = event.target.closest('[data-menu]');
+      if (!button) return;
+      const action = button.dataset.menu;
+      const id = state.menuTaskId;
+      closeMenu();
+      if (!id) return;
+      if (action === 'edit') openEdit(id);
+      else if (action === 'delete') openConfirm(id);
+      else patchTask(id, { status: action });
+    });
+
+    els.refreshBtn.addEventListener('click', () => sync(true));
+    els.inviteBtn.addEventListener('click', openInvite);
+    els.copyCodeBtn.addEventListener('click', () => copyText(inviteLink()));
+    els.copyInviteBtn.addEventListener('click', () => copyText(inviteLink()));
+    els.inviteClose.addEventListener('click', closeInvite);
+    els.inviteModal.addEventListener('click', (event) => {
+      if (event.target.dataset.close === 'invite') closeInvite();
+    });
+
+    els.editClose.addEventListener('click', closeEdit);
+    els.editCancel.addEventListener('click', closeEdit);
+    els.editModal.addEventListener('click', (event) => {
+      if (event.target.dataset.close === 'edit') closeEdit();
+    });
+    els.editOwnerChips.addEventListener('click', (event) => {
+      const button = event.target.closest('[data-edit-owner]');
+      if (!button || !state.editDraft) return;
+      state.editDraft.owner = button.dataset.editOwner;
+      renderEditChips();
+    });
+    els.editStatusChips.addEventListener('click', (event) => {
+      const button = event.target.closest('[data-edit-status]');
+      if (!button || !state.editDraft) return;
+      state.editDraft.status = button.dataset.editStatus;
+      renderEditChips();
+    });
+    els.editSave.addEventListener('click', saveEdit);
+    els.editTitleInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        saveEdit();
+      }
+    });
+
+    els.confirmCancel.addEventListener('click', closeConfirm);
+    els.confirmOk.addEventListener('click', async () => {
+      const id = state.confirmTaskId;
+      closeConfirm();
+      if (id) await removeTask(id);
+    });
+    els.confirmModal.addEventListener('click', (event) => {
+      if (event.target.dataset.close === 'confirm') closeConfirm();
+    });
+
+    els.personGrid.addEventListener('click', (event) => {
+      const button = event.target.closest('[data-streak]');
+      if (!button) return;
+      event.stopPropagation();
+      if (!els.streakPopover.hidden) closePopover();
+      else openPopover(button);
+    });
+
+    document.addEventListener('click', (event) => {
+      if (!els.taskMenu.hidden && !els.taskMenu.contains(event.target) && !event.target.closest('[data-action="menu"]')) {
+        closeMenu();
+      }
+      if (!els.streakPopover.hidden && !els.streakPopover.contains(event.target) && !event.target.closest('[data-streak]')) {
+        closePopover();
+      }
+    });
+
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') {
+        closeMenu();
+        closePopover();
+        if (!els.inviteModal.hidden) closeInvite();
+        if (!els.confirmModal.hidden) closeConfirm();
+        if (!els.editModal.hidden) closeEdit();
+      }
+    });
+
+    window.addEventListener('resize', () => {
+      closeMenu();
+      closePopover();
+    });
+    window.addEventListener('scroll', () => {
+      closeMenu();
+      closePopover();
+    }, { passive: true });
+
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) sync();
+    });
+    window.addEventListener('online', () => sync());
+  }
+
+  function cacheEls() {
+    els = {
+      boot: $('#boot'),
+      createView: $('#createView'),
+      identityView: $('#identityView'),
+      mainView: $('#mainView'),
+      createA: $('#createA'),
+      createB: $('#createB'),
+      createBtn: $('#createBtn'),
+      createError: $('#createError'),
+      joinCode: $('#joinCode'),
+      joinBtn: $('#joinBtn'),
+      joinError: $('#joinError'),
+      identityHint: $('#identityHint'),
+      identityChoices: $('#identityChoices'),
+      identityRoom: $('#identityRoom'),
+      identitySwitch: $('#identitySwitch'),
+      usingName: $('#usingName'),
+      syncText: $('#syncText'),
+      refreshBtn: $('#refreshBtn'),
+      inviteBtn: $('#inviteBtn'),
+      todayDate: $('#todayDate'),
+      todayDone: $('#todayDone'),
+      todayTotal: $('#todayTotal'),
+      progressBar: $('#progressBar'),
+      progressFill: $('#progressFill'),
+      personGrid: $('#personGrid'),
+      addAsName: $('#addAsName'),
+      newTitle: $('#newTitle'),
+      newNote: $('#newNote'),
+      noteToggle: $('#noteToggle'),
+      ownerChips: $('#ownerChips'),
+      addBtn: $('#addBtn'),
+      viewTabs: $('#viewTabs'),
+      searchInput: $('#searchInput'),
+      hideSwitch: $('#hideSwitch'),
+      hideCount: $('#hideCount'),
+      statusFilters: $('#statusFilters'),
+      ownerFilters: $('#ownerFilters'),
+      listArea: $('#listArea'),
+      roomCode: $('#roomCode'),
+      copyCodeBtn: $('#copyCodeBtn'),
+      taskMenu: $('#taskMenu'),
+      streakPopover: $('#streakPopover'),
+      toast: $('#toast'),
+      editModal: $('#editModal'),
+      editHeading: $('#editHeading'),
+      editTitleInput: $('#editTitleInput'),
+      editNoteInput: $('#editNoteInput'),
+      editOwnerChips: $('#editOwnerChips'),
+      editStatusChips: $('#editStatusChips'),
+      editClose: $('#editClose'),
+      editCancel: $('#editCancel'),
+      editSave: $('#editSave'),
+      inviteModal: $('#inviteModal'),
+      inviteLink: $('#inviteLink'),
+      inviteCode: $('#inviteCode'),
+      inviteClose: $('#inviteClose'),
+      copyInviteBtn: $('#copyInviteBtn'),
+      confirmModal: $('#confirmModal'),
+      confirmCancel: $('#confirmCancel'),
+      confirmOk: $('#confirmOk')
+    };
+  }
+
+  function init() {
+    cacheEls();
+    bindEvents();
+    const params = new URLSearchParams(location.search);
+    const fromUrl = (params.get('r') || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const last = (lsGet(STORAGE_LAST) || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const code = fromUrl || last;
+    if (code) loadRoom(code);
+    else showCreate();
+    startPolling();
+  }
+
+  init();
+})();
