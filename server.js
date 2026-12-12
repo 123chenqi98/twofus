@@ -827,10 +827,10 @@ async function handleApi(req, res, pathname) {
     return;
   }
 
-  // 批量导入：只追加，不覆盖空间元数据；逐条校验，非法跳过
+  // 官方导出使用 UUID v4。每个空间独立存储，保留该 ID 可支持再次导入及跨空间转存。
   if (
     req.method === 'POST' &&
-    parts.length === 5 &&
+    (parts.length === 5 || (parts.length === 6 && parts[5] === 'preview')) &&
     parts[3] === 'tasks' &&
     parts[4] === 'import'
   ) {
@@ -846,13 +846,15 @@ async function handleApi(req, res, pathname) {
     }
     const actor = actorOf(body);
     const activeCount = room.tasks.filter((task) => !task.deletedAt).length;
-    if (activeCount >= MAX_TASKS) {
-      fail(res, 409, '这个空间的待办太多了，先清理一些吧');
-      return;
-    }
+    const preview = parts.length === 6;
+    const known = new Set(room.tasks.map((task) => task.id)); // 回收站里的任务也不自动复活
+    const stableId = (value) => typeof value === 'string' &&
+      /^[a-f\d]{8}-[a-f\d]{4}-4[a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/i.test(value) ? value.toLowerCase() : null;
     // 第一遍：纯校验，不改动 room，保证超上限时不落任何半条数据
     const valid = [];
     let skipped = 0;
+    let duplicates = 0;
+    let withoutId = 0;
     for (const item of list) {
       if (!item || typeof item !== 'object') {
         skipped += 1;
@@ -863,10 +865,9 @@ async function handleApi(req, res, pathname) {
         skipped += 1;
         continue;
       }
-      if (valid.length + activeCount >= MAX_TASKS) {
-        fail(res, 409, `空间有效任务已达上限 ${MAX_TASKS} 条，无法继续导入`);
-        return;
-      }
+      const id = stableId(item.id);
+      if (id && known.has(id)) { duplicates += 1; continue; }
+      if (id) known.add(id); else withoutId += 1;
       const note = cleanText(item.note, 200);
       const owner = isValidOwner(item.owner) ? item.owner : 'a';
       const status = isValidStatus(item.status) ? item.status : 'todo';
@@ -879,16 +880,22 @@ async function handleApi(req, res, pathname) {
       if (status === 'done') completedAt = isoOrNull(item.completedAt) || now;
       const droppedAt = status === 'dropped' ? isoOrNull(item.droppedAt) || now : null;
       valid.push({
-        title, note, owner, status, tag, dueAt, createdAt, completedAt, droppedAt
+        id, title, note, owner, status, tag, dueAt, createdAt, completedAt, droppedAt
       });
     }
     const added = valid.length;
+    if (activeCount + added > MAX_TASKS) {
+      fail(res, 409, `预计新增 ${added} 条，剩余容量 ${MAX_TASKS - activeCount} 条；本次未写入`);
+      return;
+    }
+    const counts = { added, duplicates, invalid: skipped, skipped: skipped + duplicates, withoutId };
+    if (preview) { json(res, 200, counts); return; }
     if (added) {
       let order = nextOrder(room);
       const now = nowIso();
       for (const item of valid) {
         room.tasks.push({
-          id: newId(),
+          id: item.id || newId(),
           title: item.title,
           note: item.note,
           owner: item.owner,
@@ -905,11 +912,11 @@ async function handleApi(req, res, pathname) {
         });
         order += 1;
       }
-      addEvent(room, { type: 'tasks_imported', actor, meta: { added, skipped } });
+      addEvent(room, { type: 'tasks_imported', actor, meta: { added, skipped: counts.skipped } });
       touchRoom(room);
       scheduleSave();
     }
-    json(res, 200, { added, skipped, room: publicRoom(room) });
+    json(res, 200, { ...counts, room: publicRoom(room) });
     return;
   }
 

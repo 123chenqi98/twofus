@@ -1,0 +1,18 @@
+{"name":"原空间回导不重复","ok":true,"evidence":2}
+{"name":"首次导入预览给出新增数","ok":true,"evidence":"预计新增 2 条，重复 0 条，无效 0 条。已有任务不会被覆盖。"}
+{"name":"看到预览但未确认时，目标空间没有任何任务","ok":true,"evidence":0}
+{"name":"同名不同记录均保留","ok":true,"evidence":[["取快递","a"],["取快递","b"]]}
+{"name":"再次导入预览明确无新增","ok":true,"evidence":"预计新增 0 条，重复 2 条，无效 0 条。无需导入。"}
+{"name":"重复导入不新增也不改变空间版本","ok":true,"evidence":{"beforeVersion":2,"afterVersion":2,"tasks":2}}
+{"name":"两次同时导入也仅两条","ok":true,"evidence":2}
+{"name":"文件内同一条记录只新增一次","ok":true,"evidence":{"added":1,"skipped":1}}
+{"name":"无ID普通JSON不按标题误吞","ok":true,"evidence":2}
+{"name":"回导不复活回收站记录，无新增不写动态","ok":true,"evidence":{"eventsBefore":4,"eventsAfter":4}}
+{"name":"第二条失败时已确认一条、保留两条待处理","ok":true,"evidence":{"selected":"已选 2 条 · 已处理 1 条","toast":"已处理 1 条，1 条结果未确认，1 条尚未发出（网络中断，可能已生效，刷新后再核对）","bar":"已选 2 条 · 已处理 1 条\n完成\n改归属\n删除\n取消"}}
+{"name":"重试不再发送第一条成功项","ok":true,"evidence":{"retryCount":2,"repeatedFirst":false}}
+{"name":"未来记录不计入本周，总数与每日之和一致","ok":true,"evidence":{"total":3,"bars":[0,0,0,0,0,3,0]}}
+{"name":"周报界面和复制均交代任务归属与本地时间","ok":true,"evidence":{"summary":"2026年12月7日（周一）至 12月13日（周日） · 本地时区 Asia/Shanghai（UTC+08:00）\n\n3\n本周完成\n阿青名下\n2\n小夏名下\n1\n共同\n0\n\n按任务归属统计：记在谁名下就算谁，不代表谁亲手完成。\n\n每日完成（本地自然日）\n\n0\n周一\n12/7\n0\n周二\n12/8\n0\n周三\n12/9\n0\n周四\n12/10\n0\n周五\n12/11\n3\n周六\n12/12\n0\n周日\n12/13\n\n连续完成 1 天\n\n热门标签 Top 3\n\n本周暂无标签\n\n只记录事实，不计较输赢。","copy":"本周小结（2026年12月7日（周一）至 12月13日（周日）｜本地时区 Asia/Shanghai（UTC+08:00））\n按任务归属统计，共完成 3 件：阿青名下 2 件、小夏名下 1 件、共同 0 件（记在谁名下就算谁，不代表谁亲手完成）\n连续完成 1 天\n只记录事实，不计较输赢。","total":3,"bars":[0,0,0,0,0,3,0]}}
+{"name":"A替B完成后按B的归属显示一件","ok":true,"evidence":"2026年12月7日（周一）至 12月13日（周日） · 本地时区 Asia/Shanghai（UTC+08:00）\n\n3\n本周完成\n阿青名下\n2\n小夏名下\n1\n共同\n0\n\n按任务归属统计：记在谁名下就算谁，不代表谁亲手完成。\n\n"}
+{"name":"纽约冬令时切换的周日23:30仍计入周日","ok":true,"evidence":{"total":1,"bars":[0,0,0,0,0,0,1]}}
+{"name":"切换空间不发出后续批量请求","ok":true,"evidence":{"requests":1,"wroteOther":false}}
+通过 17 / 17

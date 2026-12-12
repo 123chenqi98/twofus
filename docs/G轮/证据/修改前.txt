@@ -1,0 +1,18 @@
+{"name":"原空间回导不重复","ok":false,"evidence":4}
+{"name":"首次导入预览给出新增数","ok":false,"evidence":"识别到 2 条任务。导入只追加，不会覆盖现有任务。"}
+{"name":"看到预览但未确认时，目标空间没有任何任务","ok":true,"evidence":0}
+{"name":"同名不同记录均保留","ok":true,"evidence":[["取快递","a"],["取快递","b"]]}
+{"name":"再次导入预览明确无新增","ok":false,"evidence":"识别到 2 条任务，其中 2 条可能与现有清单重复。导入只追加，不会覆盖现有任务。"}
+{"name":"重复导入不新增也不改变空间版本","ok":false,"evidence":{"beforeVersion":2,"afterVersion":4,"tasks":6}}
+{"name":"两次同时导入也仅两条","ok":false,"evidence":4}
+{"name":"文件内同一条记录只新增一次","ok":false,"evidence":{"added":2,"skipped":0}}
+{"name":"无ID普通JSON不按标题误吞","ok":true,"evidence":2}
+{"name":"回导不复活回收站记录，无新增不写动态","ok":false,"evidence":{"eventsBefore":5,"eventsAfter":6}}
+{"name":"第二条失败时已确认一条、保留两条待处理","ok":false,"evidence":{"selected":"已选 3 条","toast":"模拟断网","bar":"已选 3 条\n完成\n改归属\n删除\n取消"}}
+{"name":"重试不再发送第一条成功项","ok":false,"evidence":{"retryCount":3,"repeatedFirst":true}}
+{"name":"未来记录不计入本周，总数与每日之和一致","ok":false,"evidence":{"total":4,"bars":[0,0,0,0,0,3,0]}}
+{"name":"周报界面和复制均交代任务归属与本地时间","ok":false,"evidence":{"summary":"4\n本周完成\n阿青\n2\n小夏\n2\n共同\n0\n\n每日完成\n\n0\n周一\n0\n周二\n0\n周三\n0\n周四\n0\n周五\n3\n周六\n0\n周日\n\n连续完成 1 天\n\n热门标签 Top 3\n\n本周暂无标签\n\n只记录事实，不计较输赢。","copy":"本周小结（12月7日 - 12月13日）\n共完成 4 件：阿青 2 件、小夏 2 件、共同 0 件\n连续完成 1 天\n只记录事实，不计较输赢。","total":4,"bars":[0,0,0,0,0,3,0]}}
+{"name":"A替B完成后按B的归属显示一件","ok":false,"evidence":"4\n本周完成\n阿青\n2\n小夏\n2\n共同\n0\n\n"}
+{"name":"纽约冬令时切换的周日23:30仍计入周日","ok":false,"evidence":{"total":5,"bars":[0,0,0,0,0,0,0]}}
+{"name":"切换空间不发出后续批量请求","ok":false,"evidence":{"requests":2,"wroteOther":true}}
+通过 3 / 17

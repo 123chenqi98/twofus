@@ -666,6 +666,8 @@
   }
 
   function applyRoom(room, me) {
+    // 换空间：上一空间的选择与未完成批次都不能带过来
+    resetBulkState();
     state.room = room;
     state.code = room.code;
     // 换了空间，上一个空间遗留的全量校准标记不再适用
@@ -686,6 +688,7 @@
   }
 
   function resetRoomState() {
+    resetBulkState();
     state.code = null;
     state.room = null;
     state.me = null;
@@ -2545,10 +2548,33 @@
 
   // ---------- 批量操作 ----------
 
+  // 当前批次：发起时冻结空间、身份与任务清单；切空间或取消选择都让它作废
+  let bulkRun = null;
+  // 上一次部分失败的记账（只对同一空间有效），用于在批量条上显示成功数
+  let bulkNotice = null;
+
+  function cancelBulkRun() {
+    if (bulkRun) bulkRun.cancelled = true;
+    bulkRun = null;
+    state.bulkBusy = false;
+  }
+
+  function resetBulkState() {
+    cancelBulkRun();
+    state.selectMode = false;
+    selectedIds.clear();
+    bulkNotice = null;
+    if (els.selectBtn) els.selectBtn.setAttribute('aria-pressed', 'false');
+    document.body.classList.remove('bulk-open');
+    if (els.bulkBar) els.bulkBar.hidden = true;
+  }
+
   function enterSelectMode() {
+    cancelBulkRun();
     state.selectMode = true;
     state.bulkBusy = false;
     selectedIds.clear();
+    bulkNotice = null;
     touchMoveId = null;
     els.selectBtn.setAttribute('aria-pressed', 'true');
     document.body.classList.add('bulk-open');
@@ -2556,9 +2582,10 @@
   }
 
   function exitSelectMode() {
+    cancelBulkRun();
     state.selectMode = false;
-    state.bulkBusy = false;
     selectedIds.clear();
+    bulkNotice = null;
     els.selectBtn.setAttribute('aria-pressed', 'false');
     document.body.classList.remove('bulk-open');
     renderList();
@@ -2583,7 +2610,11 @@
       return;
     }
     els.bulkBar.hidden = false;
-    els.bulkCount.textContent = `已选 ${selectedIds.size} 条`;
+    const notice =
+      bulkNotice && bulkNotice.room === state.code && bulkNotice.success > 0
+        ? ` · 已处理 ${bulkNotice.success} 条`
+        : '';
+    els.bulkCount.textContent = `已选 ${selectedIds.size} 条${notice}`;
     const disabled = state.bulkBusy || selectedIds.size === 0;
     [els.bulkComplete, els.bulkOwner, els.bulkDelete].forEach((button) => {
       button.disabled = disabled;
@@ -2594,33 +2625,72 @@
     return Array.from(selectedIds).map(findTask).filter(Boolean);
   }
 
+  // 网络中断/超时时服务端是否已执行无法确认，不能写成“未执行”
+  function reportBulkFailure(error, success, total) {
+    const unconfirmed = !error.status;
+    const rest = Math.max(0, total - success - 1);
+    const parts = [`已处理 ${success} 条`];
+    parts.push(unconfirmed ? '1 条结果未确认' : `1 条失败：${error.message}`);
+    if (rest) parts.push(`${rest} 条尚未发出`);
+    const tail = unconfirmed ? '（网络中断，可能已生效，刷新后再核对）' : '';
+    toast(parts.join('，') + tail, { duration: 7000 });
+  }
+
   async function runBulk(mutator, successText) {
+    if (!state.code || !state.me || bulkRun) return;
     const tasks = selectedTasks();
-    if (!tasks.length || state.bulkBusy) return;
+    if (!tasks.length) return;
+    const room = state.code;
+    const actor = state.me;
+    const run = { room, actor, cancelled: false };
+    bulkRun = run;
+    bulkNotice = null;
     state.bulkBusy = true;
     renderBulkBar();
-    let count = 0;
+    let success = 0;
     try {
       for (const task of tasks) {
-        await mutator(task);
-        count += 1;
+        if (run.cancelled || bulkRun !== run) break;
+        await mutator(task, run);
+        // 旧回包不能清掉取消后重新选中的同一项
+        if (run.cancelled || bulkRun !== run) break;
+        success += 1;
+        // 成功项立刻移出选中集合：重试只处理未确认的
+        selectedIds.delete(task.id);
+        if (state.selectMode && room === state.code) {
+          renderBulkBar();
+          renderList();
+        }
       }
-      toast(`${successText} ${count} 条`);
-      exitSelectMode();
-      await sync();
     } catch (error) {
-      toast(error.message);
+      // 已被取消或切空间：这一批不再改动界面
+      if (bulkRun !== run || run.cancelled) return;
+      bulkRun = null;
       state.bulkBusy = false;
-      renderBulkBar();
+      bulkNotice = { room, success };
+      reportBulkFailure(error, success, tasks.length);
+      if (room === state.code && state.selectMode) {
+        renderBulkBar();
+        renderList();
+      }
       sync();
+      return;
     }
+    // 剩余请求已因取消/切空间停手，收尾交给触发方
+    if (bulkRun !== run) return;
+    bulkRun = null;
+    state.bulkBusy = false;
+    bulkNotice = null;
+    toast(`${successText} ${success} 条`);
+    exitSelectMode();
+    await sync();
   }
 
   function bulkComplete() {
     runBulk(
-      (task) => api(`/api/rooms/${state.code}/tasks/${task.id}`, {
+      (task, run) => api(`/api/rooms/${run.room}/tasks/${task.id}`, {
         method: 'PATCH',
-        body: JSON.stringify({ status: 'done', actor: state.me })
+        body: JSON.stringify({ status: 'done', actor: run.actor })
       }),
       '已完成'
     );
@@ -2632,9 +2702,9 @@
       text: '删除后 30 天内可在空间设置的回收站中恢复，此操作仅软删除。',
       okText: '删除',
       onOk: () => runBulk(
-        (task) => api(`/api/rooms/${state.code}/tasks/${task.id}`, {
+        (task, run) => api(`/api/rooms/${run.room}/tasks/${task.id}`, {
           method: 'DELETE',
-          body: JSON.stringify({ actor: state.me })
+          body: JSON.stringify({ actor: run.actor })
         }),
         '已删除'
       )
@@ -2642,7 +2712,7 @@
   }
 
   function openBulkOwner() {
-    if (!selectedIds.size || state.bulkBusy) return;
+    if (!selectedIds.size || state.bulkBusy || bulkRun) return;
     els.bulkOwnerChips.innerHTML = OWNERS
       .map((key) => `<button type="button" data-bulk-owner="${key}">${esc(ownerLabel(key))}</button>`)
       .join('');
@@ -3308,12 +3378,48 @@
     return d;
   }
 
+  // 从周一起的七个本地自然日：按日历日推进，不受夏令时 23/25 小时影响
+  function weekDays(start) {
+    return Array.from(
+      { length: 7 },
+      (_, index) => new Date(start.getFullYear(), start.getMonth(), start.getDate() + index)
+    );
+  }
+
+  // 设备本地时区：IANA 名称 + 当前 UTC 偏移
+  function localZoneText() {
+    const zone = (Intl.DateTimeFormat().resolvedOptions().timeZone || '').trim();
+    const offset = -new Date().getTimezoneOffset();
+    const sign = offset >= 0 ? '+' : '-';
+    const abs = Math.abs(offset);
+    const offsetText = `UTC${sign}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`;
+    return zone ? `${zone}（${offsetText}）` : offsetText;
+  }
+
+  // 周一到周日的显式日期范围；跨年时两端都带年份
+  function weeklyRangeText(start) {
+    const end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 6);
+    const startText = `${start.getFullYear()}年${start.getMonth() + 1}月${start.getDate()}日`;
+    const endText =
+      end.getFullYear() === start.getFullYear()
+        ? `${end.getMonth() + 1}月${end.getDate()}日`
+        : `${end.getFullYear()}年${end.getMonth() + 1}月${end.getDate()}日`;
+    return `${startText}（周一）至 ${endText}（周日）`;
+  }
+
+  function weeklyPersonName(key) {
+    return personName(key) || (key === 'b' ? '成员 B' : '成员 A');
+  }
+
   // 全员口径的连续天数：每天至少完成一条（含共同任务）
   function countStreakAll() {
     const days = new Set();
+    const nowMs = Date.now();
     for (const task of state.room.tasks) {
       if (task.status !== 'done' || !task.completedAt) continue;
-      days.add(dayKeyOf(task.completedAt));
+      const completedMs = Date.parse(task.completedAt);
+      if (!Number.isFinite(completedMs) || completedMs > nowMs) continue; // 晚于当前时刻的完成不算连续天
+      days.add(dayKeyOf(completedMs));
     }
     const cursor = new Date();
     if (!days.has(dayKeyOf(cursor))) cursor.setDate(cursor.getDate() - 1);
@@ -3327,7 +3433,10 @@
 
   function weeklyStats() {
     const start = startOfWeek();
+    const days = weekDays(start);
+    const dayKeys = days.map(dayKeyOf);
     const startMs = start.getTime();
+    const nowMs = Date.now();
     const byOwner = { a: 0, b: 0, shared: 0 };
     const dayCounts = [0, 0, 0, 0, 0, 0, 0];
     const tagMap = new Map();
@@ -3335,13 +3444,17 @@
     for (const task of state.room.tasks) {
       if (task.status !== 'done' || !task.completedAt) continue;
       const completedMs = Date.parse(task.completedAt);
-      if (Number.isNaN(completedMs) || completedMs < startMs) continue;
+      if (!Number.isFinite(completedMs)) continue;
+      // 只算本周、且已经发生的完成；导入的未来记录不计入
+      if (completedMs < startMs || completedMs > nowMs) continue;
+      // 按本地自然日归栏，避免夏令时切换日用固定 24 小时整除导致错位
+      const dayIndex = dayKeys.indexOf(dayKeyOf(completedMs));
+      if (dayIndex < 0) continue;
       total += 1;
       if (task.owner === 'a') byOwner.a += 1;
       else if (task.owner === 'b') byOwner.b += 1;
       else byOwner.shared += 1;
-      const dayIndex = Math.floor((completedMs - startMs) / 86400000);
-      if (dayIndex >= 0 && dayIndex < 7) dayCounts[dayIndex] += 1;
+      dayCounts[dayIndex] += 1;
       const tag = String(task.tag || '').trim();
       if (tag) tagMap.set(tag, (tagMap.get(tag) || 0) + 1);
     }
@@ -3350,6 +3463,9 @@
       .slice(0, 3);
     return {
       start,
+      end: days[6],
+      rangeText: weeklyRangeText(start),
+      zoneText: localZoneText(),
       total,
       byOwner,
       dayCounts,
@@ -3361,6 +3477,9 @@
 
   function renderWeekly() {
     const stats = weeklyStats();
+    const nameA = weeklyPersonName('a');
+    const nameB = weeklyPersonName('b');
+    const weekDates = weekDays(stats.start).map((day) => `${day.getMonth() + 1}/${day.getDate()}`);
     const bars = stats.dayCounts
       .map((count, index) => {
         const heightPct = count ? Math.max(6, Math.round((count / stats.maxDay) * 100)) : 0;
@@ -3371,23 +3490,27 @@
               <span class="weekly-bar-fill" style="height:${heightPct}%" aria-hidden="true"></span>
             </div>
             <span class="weekly-bar-label">${WEEKLY_LABELS[index]}</span>
+            <span class="weekly-bar-date">${weekDates[index]}</span>
           </div>`;
       })
       .join('');
     const tagsHtml = stats.topTags.length
       ? stats.topTags.map(([tag, count]) => `<span class="weekly-tag">#${esc(tag)} · ${count}</span>`).join('')
       : '<span class="weekly-tag-empty">本周暂无标签</span>';
+    const chartLabel = `本周每日完成（本地自然日，本地时区 ${stats.zoneText}，${stats.rangeText}，按任务归属统计）`;
     els.weeklyBody.innerHTML = `
+      <p class="weekly-meta">${esc(stats.rangeText)} · 本地时区 ${esc(stats.zoneText)}</p>
       <div class="weekly-summary">
         <div class="weekly-total"><b>${stats.total}</b><span>本周完成</span></div>
         <div class="weekly-persons">
-          <div><i class="person-dot a" aria-hidden="true"></i>${esc(personName('a'))} <b>${stats.byOwner.a}</b></div>
-          <div><i class="person-dot b" aria-hidden="true"></i>${esc(personName('b'))} <b>${stats.byOwner.b}</b></div>
+          <div><i class="person-dot a" aria-hidden="true"></i>${esc(nameA)}名下 <b>${stats.byOwner.a}</b></div>
+          <div><i class="person-dot b" aria-hidden="true"></i>${esc(nameB)}名下 <b>${stats.byOwner.b}</b></div>
           <div><i class="person-dot" aria-hidden="true"></i>共同 <b>${stats.byOwner.shared}</b></div>
         </div>
       </div>
-      <p class="field-label">每日完成</p>
-      <div class="weekly-bars" role="img" aria-label="本周每日完成柱状图">${bars}</div>
+      <p class="weekly-basis">按任务归属统计：记在谁名下就算谁，不代表谁亲手完成。</p>
+      <p class="field-label">每日完成（本地自然日）</p>
+      <div class="weekly-bars" role="img" aria-label="${esc(chartLabel)}">${bars}</div>
       <p class="weekly-streak">连续完成 <b>${stats.streak}</b> 天</p>
       <p class="field-label">热门标签 Top 3</p>
       <div class="weekly-tags">${tagsHtml}</div>
@@ -3395,12 +3518,9 @@
   }
 
   function buildWeeklyText(stats) {
-    const end = new Date(stats.start);
-    end.setDate(end.getDate() + 6);
-    const range = `${stats.start.getMonth() + 1}月${stats.start.getDate()}日 - ${end.getMonth() + 1}月${end.getDate()}日`;
     const lines = [
-      `本周小结（${range}）`,
-      `共完成 ${stats.total} 件：${personName('a')} ${stats.byOwner.a} 件、${personName('b')} ${stats.byOwner.b} 件、共同 ${stats.byOwner.shared} 件`,
+      `本周小结（${stats.rangeText}｜本地时区 ${stats.zoneText}）`,
+      `按任务归属统计，共完成 ${stats.total} 件：${weeklyPersonName('a')}名下 ${stats.byOwner.a} 件、${weeklyPersonName('b')}名下 ${stats.byOwner.b} 件、共同 ${stats.byOwner.shared} 件（记在谁名下就算谁，不代表谁亲手完成）`,
       `连续完成 ${stats.streak} 天`
     ];
     if (stats.topTags.length) {
@@ -3498,9 +3618,11 @@
 
   function onImportFileChange(event) {
     const file = event.target.files && event.target.files[0];
-    if (!file) return;
+    const code = state.code;
+    if (!file || !code) return;
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
+      if (!isRoomContextCurrent(code)) return;
       let parsed;
       try {
         parsed = JSON.parse(String(reader.result));
@@ -3513,36 +3635,39 @@
         toast('没有在文件里识别到任务');
         return;
       }
-      const existing = new Set(state.room.tasks.map((task) => `${task.title}__${task.createdAt}`));
-      const duplicated = tasks.filter(
-        (task) => task && existing.has(`${String(task.title || '').trim()}__${task.createdAt}`)
-      ).length;
-      askConfirm({
-        title: '导入数据？',
-        text: `识别到 ${tasks.length} 条任务${
-          duplicated ? `，其中 ${duplicated} 条可能与现有清单重复` : ''
-        }。导入只追加，不会覆盖现有任务。`,
-        okText: '导入',
-        onOk: () => confirmImport(tasks)
-      });
+      try {
+        const counts = await api(`/api/rooms/${code}/tasks/import/preview`, {
+          method: 'POST', body: JSON.stringify({ tasks })
+        });
+        if (!isRoomContextCurrent(code)) return;
+        const text = `预计新增 ${counts.added} 条，重复 ${counts.duplicates} 条，无效 ${counts.invalid} 条。`;
+        if (!counts.added) { toast(`${text}无需导入。`); return; }
+        askConfirm({
+          title: '只导入缺少的任务？',
+          text: text + (counts.withoutId ? `其中 ${counts.withoutId} 条没有稳定 ID，再次导入仍会新增。` : '已有任务不会被覆盖。'),
+          okText: `导入 ${counts.added} 条`,
+          onOk: () => confirmImport(tasks, code)
+        });
+      } catch (error) { if (isRoomContextCurrent(code)) toast(error.message); }
     };
-    reader.onerror = () => toast('读取文件失败');
+    reader.onerror = () => { if (isRoomContextCurrent(code)) toast('读取文件失败'); };
     reader.readAsText(file);
   }
 
-  async function confirmImport(tasks) {
-    const code = state.code;
+  async function confirmImport(tasks, code = state.code) {
+    if (!isRoomContextCurrent(code)) return;
     try {
       const data = await api(`/api/rooms/${code}/tasks/import`, {
         method: 'POST',
         body: JSON.stringify({ tasks, actor: state.me })
       });
-      toast(`已导入 ${data.added} 条，跳过 ${data.skipped} 条`);
+      if (!isRoomContextCurrent(code)) return;
+      toast(`已导入 ${data.added} 条，重复 ${data.duplicates} 条，无效 ${data.invalid} 条`);
       if (!applyRoomSnapshot(code, data.room)) return;
       upsertSpace(data.room);
       renderMain();
     } catch (error) {
-      toast(error.message);
+      if (isRoomContextCurrent(code)) toast(error.message);
     }
   }
 
@@ -3915,9 +4040,9 @@
       const owner = button.dataset.bulkOwner;
       closeBulkOwner();
       runBulk(
-        (task) => api(`/api/rooms/${state.code}/tasks/${task.id}`, {
+        (task, run) => api(`/api/rooms/${run.room}/tasks/${task.id}`, {
           method: 'PATCH',
-          body: JSON.stringify({ owner, actor: state.me })
+          body: JSON.stringify({ owner, actor: run.actor })
         }),
         '已改归属'
       );
