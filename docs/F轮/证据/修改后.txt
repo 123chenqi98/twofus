@@ -1,0 +1,26 @@
+{"name":"交错写入后A可见双方任务","ok":true,"evidence":"⋮⋮\n另一人的独立采购\n小北\n待办\n小北 添加 · 16:47\n⋮⋮\n自己的独立采购\n小南\n待办\n小南 添加 · 16:47"}
+{"name":"组合态回车不落库","ok":true,"evidence":["另一人的独立采购","自己的独立采购"]}
+{"name":"连续回车只写一次","ok":true,"evidence":1}
+{"name":"等待回包时的新草稿仍在","ok":true,"evidence":"下一条草稿"}
+{"name":"录入：2032-02-29 16:20 复诊","ok":true,"evidence":{"title":"复诊","dueAt":"2032-02-29T08:20:00.000Z","owner":"a","tag":""}}
+{"name":"录入：2月30日取件","ok":true,"evidence":{"title":"2月30日取件","dueAt":null,"owner":"a","tag":""}}
+{"name":"录入：订单 1234-5678","ok":true,"evidence":{"title":"订单 1234-5678","dueAt":null,"owner":"a","tag":""}}
+{"name":"录入：明天 27:80 开会","ok":true,"evidence":{"title":"明天 27:80 开会","dueAt":null,"owner":"a","tag":""}}
+{"name":"录入：上周一账单","ok":true,"evidence":{"title":"上周一账单","dueAt":null,"owner":"a","tag":""}}
+{"name":"录入：大后天出发","ok":true,"evidence":{"title":"大后天出发","dueAt":null,"owner":"a","tag":""}}
+{"name":"录入：明天 18: 取件","ok":true,"evidence":{"title":"明天 18: 取件","dueAt":null,"owner":"a","tag":""}}
+{"name":"录入：明天买菜 @小北 #家务","ok":true,"evidence":{"title":"买菜","dueAt":"2026-12-13T15:59:00.000Z","owner":"b","tag":"家务"}}
+{"name":"逾期标签含到期时刻","ok":true,"evidence":"已逾期 · 12月11日 16:47"}
+{"name":"批量延后文案给出时间","ok":true,"evidence":"全部延后到明天 09:00"}
+{"name":"真实站内延后至本机次日九点","ok":true,"evidence":{"correct":true,"empty":true,"until":"2026-12-13T01:00:00.000Z","sharedDueUnchanged":true}}
+{"name":"390px页面无横向溢出","ok":true,"evidence":{"viewport":390,"width":390}}
+{"name":"同版本仍返回轻量回包","ok":true,"evidence":["unchanged","version","updatedAt"]}
+{"name":"周日约下周一为次日","ok":true,"evidence":"2026-12-14T15:59:00.000Z"}
+{"name":"迟到快照不回退同空间新任务","ok":true,"evidence":"写入后放行先前的全量 GET"}
+{"name":"切换后旧空间快照不串入","ok":true,"evidence":"室友甲 & 室友乙"}
+{"name":"跨空间同名草稿不被旧 POST 回包清掉","ok":true,"evidence":{"title":"同名草稿","list":"今天还没有要做的\n在上面记一件小事，或者去「全部」看看。\n添加第一件事\n邀请对方"}}
+{"name":"失败保留输入且可重试落库","ok":true,"evidence":{"enabled":true,"title":"断线后要重试"}}
+{"name":"旧空间迟到的410不把用户踢出新空间","ok":true,"evidence":{"visible":true,"name":"室友甲 & 室友乙"}}
+{"name":"通知优先现有目标标签","ok":true,"evidence":"focus TARGET"}
+{"name":"目标未开时另开目标空间","ok":true,"evidence":"open /?r=TARGET"}
+通过 25 / 25

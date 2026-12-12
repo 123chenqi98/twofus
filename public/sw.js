@@ -74,21 +74,34 @@ self.addEventListener('message', (event) => {
   if (event.data === 'SKIP_WAITING') self.skipWaiting();
 });
 
+// 通知属于哪个空间：从窗口地址的 ?r= 读取并统一大写
+function roomCodeOf(clientUrl) {
+  try {
+    return (new URL(clientUrl).searchParams.get('r') || '').toUpperCase();
+  } catch {
+    return '';
+  }
+}
+
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const data = event.notification.data || {};
-  const target = data.code ? `/?r=${encodeURIComponent(data.code)}` : '/';
+  const code = String(data.code || '').toUpperCase();
+  const target = code ? `/?r=${encodeURIComponent(code)}` : '/';
 
   event.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
-      for (const client of clients) {
-        if ('focus' in client) {
-          if (client.url.endsWith('/') && 'navigate' in client && data.code) {
-            client.navigate(target);
-          }
-          return client.focus();
-        }
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
+      const windows = clientList.filter((client) => client && 'focus' in client);
+      if (code) {
+        // 1. 目标空间已打开：只聚焦那个标签，不改地址
+        const opened = windows.find((client) => roomCodeOf(client.url) === code);
+        if (opened) return opened.focus();
+      } else {
+        // 通知未带空间（如测试通知）：聚焦已打开的首页标签
+        const home = windows.find((client) => !roomCodeOf(client.url));
+        if (home) return home.focus();
       }
+      // 2. 目标未打开：新开目标，不劫持其它空间的标签
       return self.clients.openWindow(target);
     })
   );

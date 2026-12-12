@@ -14,7 +14,7 @@
   const TOUR_STEPS = [
     {
       title: '先记一件小事',
-      text: '在顶部输入框写下要做的事，可以选择归属（你、对方或共同），还能加一句备注。'
+      text: '在顶部输入框写下要做的事，可以选择归属（你、对方或共同），还能加一句备注。日期可写「明天」「下周一」或「2026-03-05」，后面加 18:30 可指定时间，不写则默认当天 23:59。'
     },
     {
       title: '你们是两个人',
@@ -47,7 +47,8 @@
     ['overdue', '已逾期'],
     ['none', '无日期']
   ];
-  const WEEKDAY_INDEX = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 日: 0, 天: 0 };
+  // 一周从周一开始：周一=1 … 周日=7
+  const WEEKDAY_INDEX = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 日: 7, 天: 7 };
   const MAX_TAG = 12;
   const MAX_BULK = 100;
   const LONG_PRESS_MS = 200;
@@ -102,6 +103,8 @@
     bulkBusy: false,
     syncAt: null,
     syncing: false,
+    fullSyncNeeded: false, // 版本跳号过，下一次拉取必须整份校准（带 v 只会拿到 unchanged）
+    loadSeq: 0,            // 切空间请求序号：迟到的读响应直接作废
     editingId: null,
     editDraft: null,
     menuTaskId: null,
@@ -132,6 +135,11 @@
   }
 
   const pad = (n) => String(n).padStart(2, '0');
+
+  // 输入法选字时的按键不是提交：兼容 Safari 的 isComposing 与 Chromium 的 229
+  function isImeKey(event) {
+    return Boolean(event.isComposing || event.keyCode === 229);
+  }
 
   function dayKeyOf(value) {
     const d = new Date(value);
@@ -199,56 +207,157 @@
     return null;
   }
 
-  function setHourMin(d, hh, mm) {
-    let h = 23;
-    let min = 59;
-    if (hh !== undefined && hh !== '') {
-      h = Math.min(23, Math.max(0, parseInt(hh, 10)));
-      min = mm !== undefined && mm !== '' ? Math.min(59, Math.max(0, parseInt(mm, 10))) : 0;
-    }
-    d.setHours(h, min, 0, 0);
+  // 日期识别：严格的月/日/时/分校验，越界整条不认（不截断、不进位、不改写原文）
+  const DEFAULT_DUE_HOUR = 23;
+  const DEFAULT_DUE_MINUTE = 59;
+
+  function isLeapYear(year) {
+    return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
   }
 
-  // 匹配日期词（含可选紧跟的 HH:mm），返回完整命中串与 ISO；无命中返回 null
-  function matchDueExpression(text) {
-    const timeSuffix = '(?:\\s*(\\d{1,2}):(\\d{2}))?';
-    let m = text.match(new RegExp('(今天|明天|后天)' + timeSuffix));
+  function daysInMonth(year, month) {
+    const days = [31, isLeapYear(year) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    return days[month - 1];
+  }
+
+  // 只用合法年/月/日构造，避免 Date 把 2月30日 自动进位成 3月2日
+  function strictDate(year, month, day, hour, minute) {
+    if (month < 1 || month > 12) return null;
+    if (day < 1 || day > daysInMonth(year, month)) return null;
+    if (hour > 23 || minute > 59) return null;
+    return new Date(year, month - 1, day, hour, minute, 0, 0);
+  }
+
+  // 紧跟日期的时间（允许空格）；缺省 23:59；冒号时间残缺、超长或越界则整条日期作废
+  function readClock(text, index) {
+    const rest = text.slice(index);
+    const m = rest.match(/^\s*(\d{1,2})[:：](\d{2})(?!\d)/);
     if (m) {
-      const offset = m[1] === '今天' ? 0 : m[1] === '明天' ? 1 : 2;
-      const d = new Date();
-      d.setDate(d.getDate() + offset);
-      setHourMin(d, m[2], m[3]);
-      return { matched: m[0], iso: d.toISOString() };
+      const hour = Number(m[1]);
+      const minute = Number(m[2]);
+      if (hour > 23 || minute > 59) return null;
+      return { hour, minute, length: m[0].length };
     }
-    m = text.match(new RegExp('(下周|周)([一二三四五六日天])' + timeSuffix));
-    if (m) {
-      const target = WEEKDAY_INDEX[m[2]];
-      const d = new Date();
-      d.setHours(0, 0, 0, 0);
-      let diff = (target - d.getDay() + 7) % 7;
-      if (m[1] === '下周') diff += 7;
-      d.setDate(d.getDate() + diff);
-      setHourMin(d, m[3], m[4]);
-      if (m[1] === '周' && d.getTime() <= Date.now()) d.setDate(d.getDate() + 7);
-      return { matched: m[0], iso: d.toISOString() };
+    // 像时间但残缺或超长（如「123:45」「18:」「18: 取件」）：整条不认，原文保留
+    if (/^\s*\d+[:：]/.test(rest)) return null;
+    return { hour: DEFAULT_DUE_HOUR, minute: DEFAULT_DUE_MINUTE, length: 0 };
+  }
+
+  // 数字日期必须是独立片段：前后紧贴数字、连字符、斜杠、小数点都不算，避免拆开长编号
+  function isStandaloneNumber(text, start, end) {
+    const blocked = /[0-9\-/.]/;
+    if (start > 0 && blocked.test(text.charAt(start - 1))) return false;
+    if (end < text.length && blocked.test(text.charAt(end))) return false;
+    return true;
+  }
+
+  function dueHit(text, start, end, date) {
+    return { start, end, matched: text.slice(start, end), iso: date.toISOString() };
+  }
+
+  // 今天 / 明天 / 后天
+  function relativeDue(text) {
+    const m = text.match(/(今天|明天|后天)/);
+    if (!m) return null;
+    const start = m.index;
+    if (m[1] === '后天' && text.charAt(start - 1) === '大') return null;
+    const dateEnd = start + m[0].length;
+    const clock = readClock(text, dateEnd);
+    if (!clock) return null;
+    const offset = m[1] === '今天' ? 0 : m[1] === '明天' ? 1 : 2;
+    const now = new Date();
+    const date = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset, clock.hour, clock.minute, 0, 0);
+    return dueHit(text, start, dateEnd + clock.length, date);
+  }
+
+  // 周X / 下周X：一周从周一开始，「下周」指下一个自然周（周一…周日）
+  function weekdayDue(text) {
+    const m = text.match(/(下周|周)([一二三四五六日天])/);
+    if (!m) return null;
+    const start = m.index;
+    if (start > 0 && /[上下]/.test(text.charAt(start - 1))) return null;
+    const dateEnd = start + m[0].length;
+    const clock = readClock(text, dateEnd);
+    if (!clock) return null;
+    const target = WEEKDAY_INDEX[m[2]];
+    const now = new Date();
+    let date;
+    if (m[1] === '下周') {
+      const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7) + 7);
+      date = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + target - 1, clock.hour, clock.minute, 0, 0);
+    } else {
+      const todayIndex = ((now.getDay() + 6) % 7) + 1;
+      date = new Date(now.getFullYear(), now.getMonth(), now.getDate() + target - todayIndex, clock.hour, clock.minute, 0, 0);
+      if (date.getTime() <= now.getTime()) {
+        date = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 7, clock.hour, clock.minute, 0, 0);
+      }
     }
-    m = text.match(new RegExp('(\\d{1,2})月(\\d{1,2})日' + timeSuffix));
-    if (m) {
+    return dueHit(text, start, dateEnd + clock.length, date);
+  }
+
+  // M月D日（可带 4 位年份）；不带年份时，今年已过则顺延到明年
+  function monthDayDue(text) {
+    const m = text.match(/(?:(\d{4})年)?(\d{1,2})月(\d{1,2})日/);
+    if (!m) return null;
+    const start = m.index;
+    if (start > 0 && /\d/.test(text.charAt(start - 1))) return null;
+    const dateEnd = start + m[0].length;
+    const clock = readClock(text, dateEnd);
+    if (!clock) return null;
+    const now = new Date();
+    const month = Number(m[2]);
+    const day = Number(m[3]);
+    let date;
+    if (m[1]) {
+      date = strictDate(Number(m[1]), month, day, clock.hour, clock.minute);
+    } else {
+      date = strictDate(now.getFullYear(), month, day, clock.hour, clock.minute);
+      if (date && date.getTime() <= now.getTime()) {
+        date = strictDate(now.getFullYear() + 1, month, day, clock.hour, clock.minute);
+      }
+    }
+    if (!date) return null;
+    return dueHit(text, start, dateEnd + clock.length, date);
+  }
+
+  // YYYY-MM-DD 优先，其次 M-D / M/D；编号里的片段不认，非法月/日不猜
+  function numericDue(text) {
+    const isoRe = /(\d{4})-(\d{1,2})-(\d{1,2})/g;
+    let m;
+    while ((m = isoRe.exec(text))) {
+      const start = m.index;
+      const dateEnd = start + m[0].length;
+      if (!isStandaloneNumber(text, start, dateEnd)) continue;
+      const clock = readClock(text, dateEnd);
+      if (!clock) continue;
+      const date = strictDate(Number(m[1]), Number(m[2]), Number(m[3]), clock.hour, clock.minute);
+      if (!date) continue;
+      return dueHit(text, start, dateEnd + clock.length, date);
+    }
+    const shortRe = /(\d{1,2})[-/](\d{1,2})/g;
+    while ((m = shortRe.exec(text))) {
+      const start = m.index;
+      const dateEnd = start + m[0].length;
+      if (!isStandaloneNumber(text, start, dateEnd)) continue;
+      const clock = readClock(text, dateEnd);
+      if (!clock) continue;
       const now = new Date();
-      const d = new Date(now.getFullYear(), parseInt(m[1], 10) - 1, parseInt(m[2], 10));
-      setHourMin(d, m[3], m[4]);
-      if (d.getTime() <= Date.now()) d.setFullYear(d.getFullYear() + 1);
-      return { matched: m[0], iso: d.toISOString() };
-    }
-    m = text.match(new RegExp('(\\d{1,2})[-/](\\d{1,2})' + timeSuffix));
-    if (m) {
-      const now = new Date();
-      const d = new Date(now.getFullYear(), parseInt(m[1], 10) - 1, parseInt(m[2], 10));
-      setHourMin(d, m[3], m[4]);
-      if (d.getTime() <= Date.now()) d.setFullYear(d.getFullYear() + 1);
-      return { matched: m[0], iso: d.toISOString() };
+      const month = Number(m[1]);
+      const day = Number(m[2]);
+      let date = strictDate(now.getFullYear(), month, day, clock.hour, clock.minute);
+      if (date && date.getTime() <= now.getTime()) {
+        date = strictDate(now.getFullYear() + 1, month, day, clock.hour, clock.minute);
+      }
+      if (!date) continue;
+      return dueHit(text, start, dateEnd + clock.length, date);
     }
     return null;
+  }
+
+  // 匹配日期词（含可选紧跟的 HH:mm），返回命中区间与 ISO；无命中返回 null
+  function matchDueExpression(text) {
+    return relativeDue(text) || weekdayDue(text) || monthDayDue(text) || numericDue(text);
   }
 
   function parseQuickInput(raw, room) {
@@ -275,11 +384,11 @@
       }
     }
 
-    // 日期：命中后从标题移除
+    // 日期：命中后按命中区间从标题移除，未识别的文本原样保留
     const due = matchDueExpression(text);
     if (due) {
       dueAt = due.iso;
-      text = text.replace(due.matched, ' ');
+      text = `${text.slice(0, due.start)} ${text.slice(due.end)}`;
     }
 
     const title = text.replace(/\s+/g, ' ').trim();
@@ -298,7 +407,9 @@
     const time = clockOf(d);
     if (key === todayKey()) return `今天 ${time}`;
     if (key === tomorrowKey()) return `明天 ${time}`;
-    return `${d.getMonth() + 1}月${d.getDate()}日 ${time}`;
+    const day = `${d.getMonth() + 1}月${d.getDate()}日`;
+    const now = new Date();
+    return d.getFullYear() === now.getFullYear() ? `${day} ${time}` : `${d.getFullYear()}年${day} ${time}`;
   }
 
   function isOverdue(task) {
@@ -310,7 +421,7 @@
   function duePillHtml(task) {
     if (!task.dueAt) return '';
     const overdue = isOverdue(task);
-    const label = overdue ? '已逾期' : formatDue(task.dueAt);
+    const label = overdue ? `已逾期 · ${formatDue(task.dueAt)}` : formatDue(task.dueAt);
     return `<span class="pill due-pill${overdue ? ' due-overdue' : ''}">${esc(label)}</span>`;
   }
 
@@ -557,6 +668,8 @@
   function applyRoom(room, me) {
     state.room = room;
     state.code = room.code;
+    // 换了空间，上一个空间遗留的全量校准标记不再适用
+    state.fullSyncNeeded = false;
     state.me = me;
     state.newOwner = me || 'a';
     lsSet(STORAGE_LAST, room.code);
@@ -1065,23 +1178,80 @@
     els.syncBanner.hidden = true;
   }
 
+  // 乱序回包：本地版本已经更新，响应里的旧版本不能再往回调
+  function isStaleVersion(version) {
+    return (
+      typeof version === 'number' &&
+      !!state.room &&
+      typeof state.room.version === 'number' &&
+      version < state.room.version
+    );
+  }
+
+  // 局部回包版本协调：只前进 1 说明写的就是本次改动；跳号说明漏掉了对方的写入，需整份校准
+  function commitLocalVersion(code, baseVersion, data) {
+    if (!state.room || code !== state.code || typeof data.version !== 'number') return;
+    if (isStaleVersion(data.version)) return;
+    state.room.version = data.version;
+    state.room.updatedAt = data.updatedAt;
+    state.syncAt = new Date();
+    if (typeof baseVersion === 'number' && data.version > baseVersion + 1) requestFullSync();
+  }
+
+  // 完整回包（改名 / 清理 / 导入等）统一走这里：校验空间归属，且乱序旧快照不回退
+  function applyRoomSnapshot(code, room) {
+    if (!state.room || code !== state.code || !room) return false;
+    if (isStaleVersion(room.version)) return false;
+    state.room = room;
+    state.syncAt = new Date();
+    state.fullSyncNeeded = false;
+    return true;
+  }
+
+  function requestFullSync() {
+    if (!state.code) return;
+    state.fullSyncNeeded = true;
+    sync();
+  }
+
   async function sync(manual = false) {
     if (!state.code || state.syncing) return;
+    const code = state.code;
     state.syncing = true;
     updateSyncUI('syncing');
+    let followUp = false;
     try {
-      const v = state.room && state.room.version;
+      // 跳过版本后带 v 只会拿到 unchanged，必须整份拉取
+      const v = state.fullSyncNeeded ? null : state.room && state.room.version;
       const path = v
-        ? `/api/rooms/${state.code}?v=${encodeURIComponent(v)}`
-        : `/api/rooms/${state.code}`;
+        ? `/api/rooms/${code}?v=${encodeURIComponent(v)}`
+        : `/api/rooms/${code}`;
       const data = await api(path);
+      // 迟到的读响应：等待期间已切到别的空间，旧空间的数据不能写回来
+      if (code !== state.code || !state.room) return;
       if (data.unchanged) {
         state.syncAt = new Date();
         hideSyncBanner();
         updateSyncUI('ok');
         if (manual) toast('已是最新');
+        followUp = state.fullSyncNeeded;
         return;
       }
+      const incomingVersion = data.room ? data.room.version : null;
+      const currentVersion = state.room.version;
+      // 过期响应不回退：本地已拿到更新的版本，旧快照不覆盖，全量标记留给下一轮
+      if (
+        typeof incomingVersion === 'number' &&
+        typeof currentVersion === 'number' &&
+        incomingVersion < currentVersion
+      ) {
+        state.syncAt = new Date();
+        hideSyncBanner();
+        updateSyncUI('ok');
+        followUp = state.fullSyncNeeded;
+        return;
+      }
+      state.fullSyncNeeded = false;
       state.room = data.room;
       state.syncAt = new Date();
       syncSpaceMeta(data.room);
@@ -1092,6 +1262,8 @@
       hideSyncBanner();
       updateSyncUI('ok');
     } catch (error) {
+      // 迟到的错误响应：请求发出后已切空间，旧空间的 404/410 不能把当前空间踢出
+      if (code !== state.code || !state.room) return;
       if (error.status === 404) {
         roomLost('清单不存在或已失效');
       } else if (error.status === 410) {
@@ -1103,6 +1275,12 @@
       }
     } finally {
       state.syncing = false;
+      // 本轮出发时还是增量、途中才发现跳号：立刻补一次全量，不必等 8 秒轮询
+      if (followUp && state.fullSyncNeeded && state.code) {
+        setTimeout(() => {
+          if (state.fullSyncNeeded && state.code) sync();
+        }, 0);
+      }
     }
   }
 
@@ -1211,13 +1389,20 @@
   }
 
   async function loadRoom(code) {
+    const seq = (state.loadSeq += 1);
+    const from = state.code;
     try {
       const data = await api(`/api/rooms/${code}`);
+      // 迟到的读响应：已被更新的切空间请求取代，或用户已去了别的空间
+      if (seq !== state.loadSeq) return;
+      if (state.code !== from && state.code !== code) return;
       const stored = lsGet(meKey(code));
       const me = stored === 'a' || stored === 'b' ? stored : null;
       state.syncAt = new Date();
       applyRoom(data.room, me);
     } catch (error) {
+      if (seq !== state.loadSeq) return;
+      if (state.code && state.code !== code) return;
       if (error.status === 404 || error.status === 410) {
         removeSpace(code);
         lsRemove(STORAGE_LAST);
@@ -1249,18 +1434,35 @@
       .join('');
   }
 
+  // 在途新增只允许一次；失败后在 finally 释放，输入保留可重试
+  let addingTask = false;
+
+  // 异步回包所属空间判定：F3 的迟到响应保护沿用同一上下文
+  function isRoomContextCurrent(code) {
+    return Boolean(state.room) && code === state.code;
+  }
+
   async function addTask() {
+    if (addingTask) return;
     const parsed = parseQuickInput(els.newTitle.value, state.room);
     if (!parsed.title) {
       els.newTitle.focus();
       return;
     }
-    const note = els.newNote.value.trim();
+    // 快照：响应回来时只清理本次提交过且没被改动的输入；version 用于识别跳号
+    const submitted = {
+      code: state.code,
+      version: state.room ? state.room.version : null,
+      title: els.newTitle.value,
+      note: els.newNote.value
+    };
+    const note = submitted.note.trim();
     // 明确的 @归属 覆盖归属 chip；否则用 chip / 当前身份
     const owner = parsed.owner || state.newOwner || state.me;
+    addingTask = true;
     els.addBtn.disabled = true;
     try {
-      const data = await api(`/api/rooms/${state.code}/tasks`, {
+      const data = await api(`/api/rooms/${submitted.code}/tasks`, {
         method: 'POST',
         body: JSON.stringify({
           title: parsed.title,
@@ -1272,22 +1474,31 @@
           dueAt: parsed.dueAt
         })
       });
-      state.room.tasks.push(data.task);
-      state.room.version = data.version;
-      state.room.updatedAt = data.updatedAt;
-      state.syncAt = new Date();
-      els.newTitle.value = '';
-      els.newNote.value = '';
-      collapseNote();
-      renderQuickPreview();
+      // 先校验上下文，再做任何 DOM 清理或焦点操作
+      if (!isRoomContextCurrent(submitted.code)) return;
+      const titleUnchanged = els.newTitle.value === submitted.title;
+      const noteUnchanged = els.newNote.value === submitted.note;
+      if (titleUnchanged) els.newTitle.value = '';
+      if (noteUnchanged) {
+        els.newNote.value = '';
+        collapseNote();
+      }
+      if (titleUnchanged || noteUnchanged) renderQuickPreview();
+      // 期间若已做过全量校准，这条可能已在列表里，按 id 去重
+      if (!state.room.tasks.some((task) => task.id === data.task.id)) state.room.tasks.push(data.task);
+      commitLocalVersion(submitted.code, submitted.version, data);
       renderDashboard();
       renderFilterTags();
       renderList();
       updateSyncUI();
-      els.newTitle.focus();
+      if (titleUnchanged && (document.activeElement === els.newTitle || document.activeElement === els.addBtn || document.activeElement === document.body)) {
+        els.newTitle.focus();
+      }
     } catch (error) {
-      toast(error.message);
+      // 迟到的旧空间失败不提示到新空间
+      if (isRoomContextCurrent(submitted.code)) toast(error.message);
     } finally {
+      addingTask = false;
       els.addBtn.disabled = false;
     }
   }
@@ -1296,6 +1507,8 @@
     const task = findTask(id);
     if (!task) return false;
     const before = { ...task };
+    const code = state.code;
+    const baseVersion = state.room ? state.room.version : null;
     Object.assign(task, patch);
     if (patch.status === 'done') task.completedAt = new Date().toISOString();
     if (patch.status && patch.status !== 'done') task.completedAt = null;
@@ -1308,11 +1521,11 @@
         method: 'PATCH',
         body: JSON.stringify({ ...patch, actor: state.me })
       });
+      if (code !== state.code || !state.room) return true;
       const index = state.room.tasks.findIndex((item) => item.id === id);
-      if (index >= 0) state.room.tasks[index] = data.task;
-      state.room.version = data.version;
-      state.room.updatedAt = data.updatedAt;
-      state.syncAt = new Date();
+      // 旧回包不覆盖更新的任务快照
+      if (index >= 0 && !isStaleVersion(data.version)) state.room.tasks[index] = data.task;
+      commitLocalVersion(code, baseVersion, data);
       renderDashboard();
       renderList();
       updateSyncUI();
@@ -1335,29 +1548,33 @@
     const index = state.room.tasks.findIndex((task) => task.id === id);
     const task = index >= 0 ? state.room.tasks[index] : null;
     if (!task) return;
+    const code = state.code;
+    const baseVersion = state.room.version;
     state.room.tasks.splice(index, 1);
     renderDashboard();
     renderList();
     try {
-      const data = await api(`/api/rooms/${state.code}/tasks/${id}`, {
+      const data = await api(`/api/rooms/${code}/tasks/${id}`, {
         method: 'DELETE',
         body: JSON.stringify({ actor: state.me })
       });
-      state.room.version = data.version;
-      state.room.updatedAt = data.updatedAt;
-      state.syncAt = new Date();
+      if (code !== state.code || !state.room) return;
+      commitLocalVersion(code, baseVersion, data);
       updateSyncUI();
       const undo = async () => {
         try {
-          const restored = await api(`/api/rooms/${state.code}/tasks/${id}/restore`, {
+          const restoreBase = state.room ? state.room.version : null;
+          const restored = await api(`/api/rooms/${code}/tasks/${id}/restore`, {
             method: 'POST',
             body: JSON.stringify({ actor: state.me })
           });
-          const at = Math.min(index, state.room.tasks.length);
-          state.room.tasks.splice(at, 0, restored.task);
-          state.room.version = restored.version;
-          state.room.updatedAt = restored.updatedAt;
-          state.syncAt = new Date();
+          if (code !== state.code || !state.room) return;
+          // 恢复期间若已同步回这条，不重复插入
+          if (!state.room.tasks.some((item) => item.id === id)) {
+            const at = Math.min(index, state.room.tasks.length);
+            state.room.tasks.splice(at, 0, restored.task);
+          }
+          commitLocalVersion(code, restoreBase, restored);
           renderDashboard();
           renderList();
           updateSyncUI();
@@ -1369,6 +1586,7 @@
       };
       toast('已删除', { actionLabel: '撤销', onAction: undo, duration: 8000 });
     } catch (error) {
+      if (code !== state.code || !state.room) return;
       state.room.tasks.splice(Math.min(index, state.room.tasks.length), 0, task);
       renderDashboard();
       renderList();
@@ -1973,13 +2191,17 @@
     const original = els.saveRoomName.textContent;
     els.saveRoomName.disabled = true;
     els.saveRoomName.textContent = '保存中…';
+    const code = state.code;
     try {
-      const data = await api(`/api/rooms/${state.code}`, {
+      const data = await api(`/api/rooms/${code}`, {
         method: 'PATCH',
         body: JSON.stringify({ name, actor: state.me })
       });
-      state.room = data.room;
-      state.syncAt = new Date();
+      // 期间换了空间或回包已过期：不覆盖当前状态
+      if (!applyRoomSnapshot(code, data.room)) {
+        refreshSettingsButtons();
+        return;
+      }
       upsertSpace(data.room);
       renderMain();
       fillSettings();
@@ -2009,13 +2231,16 @@
     const original = els.saveMemberNames.textContent;
     els.saveMemberNames.disabled = true;
     els.saveMemberNames.textContent = '保存中…';
+    const code = state.code;
     try {
-      const data = await api(`/api/rooms/${state.code}`, {
+      const data = await api(`/api/rooms/${code}`, {
         method: 'PATCH',
         body: JSON.stringify({ names: { a, b }, actor: state.me })
       });
-      state.room = data.room;
-      state.syncAt = new Date();
+      if (!applyRoomSnapshot(code, data.room)) {
+        refreshSettingsButtons();
+        return;
+      }
       upsertSpace(data.room);
       renderMain();
       fillSettings();
@@ -2039,13 +2264,13 @@
       text: '将清空这个空间里所有已完成和已放弃的待办，此操作不可撤销。',
       okText: '清空',
       onOk: async () => {
+        const code = state.code;
         try {
-          const data = await api(`/api/rooms/${state.code}/tasks/clear`, {
+          const data = await api(`/api/rooms/${code}/tasks/clear`, {
             method: 'POST',
             body: JSON.stringify({ statuses: ['done', 'dropped'], actor: state.me })
           });
-          state.room = data.room;
-          state.syncAt = new Date();
+          if (!applyRoomSnapshot(code, data.room)) return;
           upsertSpace(data.room);
           renderMain();
           if (!els.settingsModal.hidden) fillSettings();
@@ -2205,12 +2430,17 @@
       toast('一次最多调整 100 条，请分批操作');
       return;
     }
+    const code = state.code;
+    let baseVersion = state.room ? state.room.version : null;
     try {
       for (const update of updates) {
-        await api(`/api/rooms/${state.code}/tasks/${update.id}`, {
+        const data = await api(`/api/rooms/${code}/tasks/${update.id}`, {
           method: 'PATCH',
           body: JSON.stringify({ order: update.order, actor: state.me })
         });
+        if (code !== state.code || !state.room) return;
+        commitLocalVersion(code, baseVersion, data);
+        if (typeof data.version === 'number' && data.version > baseVersion) baseVersion = data.version;
       }
     } catch (error) {
       snapshot.forEach((item) => {
@@ -2581,12 +2811,13 @@
     els.templateSaveCurrent.disabled = true;
     els.templateConfirm.textContent = '添加中…';
     const owner = templateState.owner || state.newOwner || state.me;
+    const code = state.code;
+    let baseVersion = state.room.version;
     let ok = 0;
     let fail = 0;
-    let lastData = null;
     for (const title of template.tasks) {
       try {
-        const data = await api(`/api/rooms/${state.code}/tasks`, {
+        const data = await api(`/api/rooms/${code}/tasks`, {
           method: 'POST',
           body: JSON.stringify({
             title,
@@ -2597,17 +2828,16 @@
             dueAt: null
           })
         });
-        state.room.tasks.push(data.task);
-        lastData = data;
+        // 已切空间：停止后续写入，旧空间的结果不回填
+        if (code !== state.code || !state.room) break;
+        if (!state.room.tasks.some((task) => task.id === data.task.id)) state.room.tasks.push(data.task);
+        commitLocalVersion(code, baseVersion, data);
+        // 乱序旧回包不把基准拉低，避免下一轮误判跳号
+        if (typeof data.version === 'number' && data.version > baseVersion) baseVersion = data.version;
         ok += 1;
       } catch {
         fail += 1;
       }
-    }
-    if (lastData) {
-      state.room.version = lastData.version;
-      state.room.updatedAt = lastData.updatedAt;
-      state.syncAt = new Date();
     }
     templateState.busy = false;
     renderDashboard();
@@ -2749,19 +2979,20 @@
   function reminderItemHtml(item, kind) {
     const task = item.task;
     const isOverdue = kind === 'overdue';
+    const hourLater = clockOf(snoozeUntil('hour'));
     return `
       <li class="reminder-item${isOverdue ? ' is-overdue' : ''}" data-id="${esc(task.id)}">
         <div class="reminder-item-main">
           <p class="reminder-item-title">${esc(task.title)}</p>
           <p class="reminder-item-meta">
-            <span class="reminder-due${isOverdue ? ' reminder-due-overdue' : ''}">${isOverdue ? '已逾期 · ' : ''}${esc(formatDue(task.dueAt))}</span>
+            <span class="reminder-due${isOverdue ? ' reminder-due-overdue' : ''}">${isOverdue ? '已逾期 · 原定 ' : '到期 '}${esc(formatDue(task.dueAt))}</span>
             <span class="reminder-owner">${esc(ownerLabel(task.owner))}</span>
           </p>
         </div>
         <div class="reminder-item-actions">
           <button class="btn btn-primary btn-sm" type="button" data-reminder-action="done">完成</button>
-          <button class="btn btn-secondary btn-sm" type="button" data-reminder-action="snooze-hour">稍后 1 小时</button>
-          <button class="btn btn-secondary btn-sm" type="button" data-reminder-action="snooze-tomorrow">明天</button>
+          <button class="btn btn-secondary btn-sm" type="button" data-reminder-action="snooze-hour" title="延后 1 小时再提醒，仅这台设备生效">1 小时后（${hourLater}）</button>
+          <button class="btn btn-secondary btn-sm" type="button" data-reminder-action="snooze-tomorrow" title="延后到明天 09:00 再提醒，仅这台设备生效">明天 09:00</button>
         </div>
       </li>`;
   }
@@ -2796,8 +3027,7 @@
     deactivateModal(els.reminderModal);
   }
 
-  function snoozeTask(id, mode) {
-    if (!state.code) return;
+  function snoozeUntil(mode) {
     const until = new Date();
     if (mode === 'hour') {
       until.setTime(until.getTime() + SNOOZE_HOUR_MS);
@@ -2805,12 +3035,22 @@
       until.setDate(until.getDate() + 1);
       until.setHours(9, 0, 0, 0);
     }
+    return until;
+  }
+
+  function snoozeTimeText(date) {
+    return `${date.getMonth() + 1}月${date.getDate()}日 ${clockOf(date)}`;
+  }
+
+  function snoozeTask(id, mode) {
+    if (!state.code) return;
+    const until = snoozeUntil(mode);
     const key = snoozeKey(state.code);
     const map = readMap(key);
     map[id] = until.toISOString();
     lsSet(key, JSON.stringify(map));
     refreshReminders();
-    toast(mode === 'hour' ? '已延后 1 小时再提醒' : '明天 09:00 再提醒');
+    toast(`已延后到 ${snoozeTimeText(until)} 再提醒（仅这台设备生效）`);
   }
 
   function fallbackNotification(title, options) {
@@ -3291,14 +3531,14 @@
   }
 
   async function confirmImport(tasks) {
+    const code = state.code;
     try {
-      const data = await api(`/api/rooms/${state.code}/tasks/import`, {
+      const data = await api(`/api/rooms/${code}/tasks/import`, {
         method: 'POST',
         body: JSON.stringify({ tasks, actor: state.me })
       });
       toast(`已导入 ${data.added} 条，跳过 ${data.skipped} 条`);
-      state.room = data.room;
-      state.syncAt = new Date();
+      if (!applyRoomSnapshot(code, data.room)) return;
       upsertSpace(data.room);
       renderMain();
     } catch (error) {
@@ -3320,12 +3560,12 @@
     els.createBtn.addEventListener('click', createRoom);
     [els.createA, els.createB].forEach((input) => {
       input.addEventListener('keydown', (event) => {
-        if (event.key === 'Enter') createRoom();
+        if (event.key === 'Enter' && !isImeKey(event)) createRoom();
       });
     });
     els.joinBtn.addEventListener('click', joinRoom);
     els.joinCode.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter') joinRoom();
+      if (event.key === 'Enter' && !isImeKey(event)) joinRoom();
     });
 
     els.identityChoices.addEventListener('click', (event) => {
@@ -3367,12 +3607,14 @@
     els.addBtn.addEventListener('click', addTask);
     els.newTitle.addEventListener('input', renderQuickPreview);
     els.newTitle.addEventListener('keydown', (event) => {
+      if (isImeKey(event)) return;
       if (event.key === 'Enter') {
         event.preventDefault();
         addTask();
       }
     });
     els.newNote.addEventListener('keydown', (event) => {
+      if (isImeKey(event)) return;
       if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
         event.preventDefault();
         addTask();
@@ -3627,9 +3869,7 @@
       if (!state.room) return;
       const items = allReminderItems();
       if (!items.length) return;
-      const until = new Date();
-      until.setDate(until.getDate() + 1);
-      until.setHours(9, 0, 0, 0);
+      const until = snoozeUntil('tomorrow');
       const key = snoozeKey(state.code);
       const map = readMap(key);
       items.forEach(({ task }) => {
@@ -3638,7 +3878,7 @@
       lsSet(key, JSON.stringify(map));
       refreshReminders();
       closeReminder();
-      toast('已全部标记为已读，明天 09:00 再提醒');
+      toast(`已将 ${items.length} 条延后到 ${snoozeTimeText(until)} 再提醒（仅这台设备生效）`);
     });
     els.reminderModal.addEventListener('click', (event) => {
       if (event.target.dataset.close === 'reminder') closeReminder();
@@ -3906,6 +4146,7 @@
       state.editDraft.dueAt = value ? new Date(value).toISOString() : null;
     });
     els.editModal.addEventListener('keydown', (event) => {
+      if (isImeKey(event)) return;
       if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
         event.preventDefault();
         saveEdit();
@@ -3913,6 +4154,7 @@
     });
     els.editSave.addEventListener('click', saveEdit);
     els.editTitleInput.addEventListener('keydown', (event) => {
+      if (isImeKey(event)) return;
       if (event.key === 'Enter') {
         event.preventDefault();
         saveEdit();
@@ -3950,6 +4192,7 @@
     });
 
     document.addEventListener('keydown', (event) => {
+      if (isImeKey(event)) return;
       if (event.key === 'Escape') {
         closePopover();
         closeDashPopover();
