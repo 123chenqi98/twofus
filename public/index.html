@@ -108,7 +108,10 @@
         <button class="link-btn" id="syncRetryBtn" type="button">重试</button>
       </div>
 
-      <section class="card dashboard">
+      <div class="work-grid">
+      <aside class="work-tools" aria-label="今日概览与录入">
+      <details class="card dashboard" id="todayOverview">
+        <summary class="overview-toggle"><strong>今日概览</strong><span id="overviewBrief"></span></summary>
         <div class="dash-head">
           <span>今日</span>
           <span id="todayDate"></span>
@@ -122,10 +125,11 @@
           <span id="progressFill"></span>
         </div>
         <div class="person-strip" id="personGrid"></div>
-      </section>
+      </details>
 
       <section class="card add-card">
-        <p class="add-as">以 <b id="addAsName"></b> 的身份新增</p>
+        <div class="composer-heading"><h2>记一件事</h2><p class="add-as">以 <b id="addAsName"></b> 的身份新增</p></div>
+        <label for="newTitle" class="sr-only">新待办标题</label>
         <input class="title-input" id="newTitle" maxlength="80" autocomplete="off" placeholder="记一件小事… 可用 #标签 @归属 明天 18:30">
         <div class="quick-preview" id="quickPreview" hidden></div>
         <div class="add-toolbar">
@@ -161,6 +165,11 @@
         </button>
       </section>
 
+      </aside>
+      <div class="work-list">
+      <div class="list-heading"><h2>任务清单 <span id="visibleTasks"></span></h2>
+        <nav aria-label="协作记录"><button type="button" id="workActivity">双人动态</button><button type="button" id="workWeekly">本周回顾</button></nav>
+      </div>
       <section class="controls">
         <div class="segmented" role="group" aria-label="切换待办视图" id="viewTabs"></div>
         <div class="search-row">
@@ -182,6 +191,8 @@
       <section class="sample-banner" id="sampleBanner" hidden></section>
 
       <section id="listArea" aria-live="polite"></section>
+      </div>
+      </div>
 
       <footer class="footer">
         <span>清单码 <b id="roomCode"></b></span>

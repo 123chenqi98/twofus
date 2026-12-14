@@ -29,6 +29,8 @@
   const STATUS_LABEL = { todo: '待办', doing: '进行中', done: '已完成', dropped: '已放弃' };
   const STATUS_RANK = { todo: 0, doing: 1, done: 2, dropped: 3 };
   const OWNERS = ['a', 'b', 'shared'];
+  const foldedDays = new Set();
+  const foldKey = day => `${state.code}:${day}`;
   const VIEWS = [
     ['today', '今天'],
     ['pending', '待办'],
@@ -747,6 +749,7 @@
     const pendingCount = tasks.filter((task) => task.status === 'todo' || task.status === 'doing').length;
     els.todayDate.textContent = todayText();
     els.todayDone.textContent = String(todayDone);
+    $('#overviewBrief').textContent = `已完成 ${todayDone} 件`;
     els.dashMeta.textContent = `今日新增 ${todayCreated} 件 · 待办 ${pendingCount} 件`;
     const percent = todayCreated ? Math.round((todayCreatedDone / todayCreated) * 100) : 0;
     els.progressFill.style.width = `${percent}%`;
@@ -1016,6 +1019,7 @@
     if (state.hideDone) {
       list = list.filter((task) => task.status !== 'done' && task.status !== 'dropped');
     }
+    $('#visibleTasks').textContent = `${list.length} 件`;
 
     if (!list.length) {
       els.listArea.innerHTML = emptyHtml(hiddenCount);
@@ -1043,10 +1047,9 @@
         return `
           <section class="task-group">
             <div class="group-head">
-              <h2>${groupText(key)}</h2>
-              <span>${tasks.length} 件</span>
+              <h2><button type="button" class="day-toggle" data-day="${key}" aria-expanded="${!foldedDays.has(foldKey(key))}" aria-controls="day-${key}">${groupText(key)}<span>${tasks.length} 件</span></button></h2>
             </div>
-            <div class="task-list">
+            <div class="task-list" id="day-${key}" ${foldedDays.has(foldKey(key)) ? 'hidden' : ''}>
               ${tasks.map(taskHtml).join('')}
             </div>
           </section>
@@ -3674,6 +3677,9 @@
   // ---------- 事件 ----------
 
   function bindEvents() {
+    $('#todayOverview').open = window.matchMedia('(min-width: 900px)').matches;
+    $('#workActivity').addEventListener('click', openActivity);
+    $('#workWeekly').addEventListener('click', openWeekly);
     const voiceInput = createVoiceInput({
       inputEl: els.newTitle,
       buttonEl: els.voiceBtn,
@@ -3790,7 +3796,9 @@
       const button = event.target.closest('[data-view]');
       if (!button) return;
       state.view = button.dataset.view;
-      renderViewTabs();
+      for (const tab of els.viewTabs.querySelectorAll('[data-view]')) {
+        tab.setAttribute('aria-pressed', String(tab === button));
+      }
       renderList();
     });
 
@@ -3873,6 +3881,15 @@
     });
 
     els.listArea.addEventListener('click', (event) => {
+      const day = event.target.closest('.day-toggle');
+      if (day) {
+        const key = foldKey(day.dataset.day);
+        const collapse = !foldedDays.has(key);
+        if (collapse) foldedDays.add(key); else foldedDays.delete(key);
+        day.setAttribute('aria-expanded', String(!collapse));
+        document.getElementById(day.getAttribute('aria-controls')).hidden = collapse;
+        return;
+      }
       const emptyEl = event.target.closest('[data-empty]');
       if (emptyEl) {
         const kind = emptyEl.dataset.empty;
